@@ -1,0 +1,42 @@
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Build output
+homeserv.exe
+
+# Logs
+*.log
+stdout.log
+stderr.log
+
+# Node.js
+ui/node_modules/
+ui/.vite/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Runtime data
+data/
+logs/
+
+# Cache
+.codeartsdoer/temp/
+.codeartsdoer/package-lock.json
+.codeartsdoer/package.json
+
+# WSL
+*.tar.gz
