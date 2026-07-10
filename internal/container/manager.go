@@ -197,3 +197,14 @@ func (m *Manager) GetStats(containerID string) (string, error) {
 	}
 	return out, nil
 }
+
+// StreamLogs returns the last `tail` lines of container logs for SSE streaming.
+// Each call fetches the current log output; the caller diffs with previous output.
+func (m *Manager) StreamLogs(containerID string, tail int) (string, error) {
+	cmd := fmt.Sprintf("nerdctl logs --tail %d %s 2>&1", tail, containerID)
+	out, err := m.wsl.Run(cmd)
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}

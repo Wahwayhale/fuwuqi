@@ -40,7 +40,19 @@ export interface Service {
   port: number;
   memory_limit_mb: number;
   disk_limit_gb: number;
+  cpu_limit?: number;
+  auto_restart?: boolean;
+  restart_count?: number;
+  container_id?: string;
   created_at: string;
+}
+
+export interface EnvVar {
+  id: string;
+  service_id: string;
+  key: string;
+  value: string;
+  is_secret: boolean;
 }
 
 export interface RuntimeStatus {
@@ -113,10 +125,31 @@ export const api = {
       request<void>(`/api/v1/services/${id}/stop`, { method: 'POST' }),
     restart: (id: string) =>
       request<void>(`/api/v1/services/${id}/restart`, { method: 'POST' }),
+    update: (id: string, data: Partial<Service>) =>
+      request<{ updated: boolean; need_restart: boolean }>(`/api/v1/services/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }),
     logs: (id: string) =>
       request<{ logs: string }>(`/api/v1/services/${id}/logs`),
     stats: (id: string) =>
       request<{ cpu: number; memory: number }>(`/api/v1/services/${id}/stats`),
+    env: {
+      list: (serviceId: string) =>
+        request<EnvVar[]>(`/api/v1/services/${serviceId}/env`),
+      create: (serviceId: string, data: { key: string; value: string; is_secret: boolean }) =>
+        request<EnvVar>(`/api/v1/services/${serviceId}/env`, {
+          method: 'POST',
+          body: JSON.stringify(data),
+        }),
+      update: (serviceId: string, varId: string, data: { key?: string; value?: string; is_secret?: boolean }) =>
+        request<{ updated: boolean }>(`/api/v1/services/${serviceId}/env/${varId}`, {
+          method: 'PUT',
+          body: JSON.stringify(data),
+        }),
+      delete: (serviceId: string, varId: string) =>
+        request<void>(`/api/v1/services/${serviceId}/env/${varId}`, { method: 'DELETE' }),
+    },
   },
   projects: {
     upload: async (file: File) => {

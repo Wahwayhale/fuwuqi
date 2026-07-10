@@ -2,11 +2,13 @@ package api
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -87,7 +89,12 @@ func (s *Server) registerRoutes() {
 		auth.POST("/services/:id/stop", s.stopService)
 		auth.POST("/services/:id/restart", s.restartService)
 		auth.GET("/services/:id/logs", s.getServiceLogs)
+		auth.GET("/services/:id/logs/stream", s.streamServiceLogs)
 		auth.GET("/services/:id/stats", s.getServiceStats)
+		auth.GET("/services/:id/env", s.listEnvVars)
+		auth.POST("/services/:id/env", s.createEnvVar)
+		auth.PUT("/services/:id/env/:varId", s.updateEnvVar)
+		auth.DELETE("/services/:id/env/:varId", s.deleteEnvVar)
 
 		auth.POST("/projects/upload", s.uploadProject)
 		auth.POST("/projects/git", s.gitImport)
@@ -290,7 +297,79 @@ func (s *Server) deleteService(c *gin.Context) {
 }
 
 func (s *Server) updateService(c *gin.Context) {
-	ok(c, gin.H{"message": "not implemented"})
+	id := c.Param("id")
+	var req struct {
+		Name          string  `json:"name"`
+		MemoryLimitMB int     `json:"memory_limit_mb"`
+		DiskLimitGB   int     `json:"disk_limit_gb"`
+		CPULimit      float64 `json:"cpu_limit"`
+		Port          int     `json:"port"`
+		AutoRestart   *bool   `json:"auto_restart"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	updates := []string{}
+	args := []any{}
+	if req.Name != "" {
+		updates = append(updates, "name = ?")
+		args = append(args, req.Name)
+	}
+	if req.MemoryLimitMB > 0 {
+		updates = append(updates, "memory_limit_mb = ?")
+		args = append(args, req.MemoryLimitMB)
+	}
+	if req.DiskLimitGB > 0 {
+		updates = append(updates, "disk_limit_gb = ?")
+		args = append(args, req.DiskLimitGB)
+	}
+	if req.CPULimit > 0 {
+		updates = append(updates, "cpu_limit = ?")
+		args = append(args, req.CPULimit)
+	}
+	if req.Port > 0 {
+		updates = append(updates, "port = ?")
+		args = append(args, req.Port)
+	}
+	if req.AutoRestart != nil {
+		updates = append(updates, "auto_restart = ?")
+		args = append(args, boolToInt(*req.AutoRestart))
+	}
+	if len(updates) == 0 {
+		fail(c, http.StatusBadRequest, "no fields to update")
+		return
+	}
+	updates = append(updates, "updated_at = datetime('now')")
+	args = append(args, id)
+
+	query := "UPDATE services SET " + strings.Join(updates, ", ") + " WHERE id = ?"
+	_, err := s.db.Exec(query, args...)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "update failed: "+err.Error())
+		return
+	}
+
+	var containerID, status string
+	s.db.QueryRow("SELECT container_id, status FROM services WHERE id = ?", id).Scan(&containerID, &status)
+	needRestart := false
+	if containerID != "" && status == "running" {
+		if req.MemoryLimitMB > 0 || req.CPULimit > 0 || req.Port > 0 {
+			needRestart = true
+		}
+	}
+
+	restartHint := ""
+	if needRestart {
+		restartHint = "资源变更需重启服务生效"
+	}
+	ok(c, gin.H{
+		"updated":      true,
+		"need_restart": needRestart,
+		"message":      "配置已更新",
+		"restart_hint": restartHint,
+	})
 }
 
 func (s *Server) getServiceLogs(c *gin.Context) {
@@ -307,6 +386,60 @@ func (s *Server) getServiceLogs(c *gin.Context) {
 		return
 	}
 	ok(c, gin.H{"logs": logs})
+}
+
+// streamServiceLogs sends real-time container logs via Server-Sent Events.
+func (s *Server) streamServiceLogs(c *gin.Context) {
+	id := c.Param("id")
+	var containerID string
+	s.db.QueryRow("SELECT container_id FROM services WHERE id = ?", id).Scan(&containerID)
+	if containerID == "" {
+		c.SSEvent("error", "service has no container")
+		return
+	}
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	c.Writer.Header().Set("X-Accel-Buffering", "no")
+	c.Writer.WriteHeader(http.StatusOK)
+
+	flusher, ok := c.Writer.(http.Flusher)
+	if !ok {
+		c.SSEvent("error", "streaming not supported")
+		return
+	}
+
+	fmt.Fprintf(c.Writer, "event: connected\ndata: {\"container_id\":\"%s\"}\n\n", containerID)
+	flusher.Flush()
+
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	sent := ""
+	for {
+		select {
+		case <-c.Request.Context().Done():
+			return
+		case <-ticker.C:
+			s.wsl.SetTimeout(10 * time.Second)
+			current, err := s.container.StreamLogs(containerID, 200)
+			s.wsl.SetTimeout(60 * time.Second)
+			if err != nil {
+				fmt.Fprintf(c.Writer, "event: error\ndata: %q\n\n", err.Error())
+				flusher.Flush()
+				continue
+			}
+			if current == sent {
+				fmt.Fprintf(c.Writer, ": heartbeat\n\n")
+				flusher.Flush()
+				continue
+			}
+			fmt.Fprintf(c.Writer, "event: logs\ndata: %s\n\n", jsonEscape(current))
+			flusher.Flush()
+			sent = current
+		}
+	}
 }
 
 func (s *Server) getServiceStats(c *gin.Context) {
@@ -515,9 +648,131 @@ func (s *Server) deleteDatabase(c *gin.Context) {
 	ok(c, gin.H{"deleted": true})
 }
 
-func (s *Server) backupDatabase(c *gin.Context)    { ok(c, gin.H{"message": "not implemented"}) }
-func (s *Server) restoreDatabase(c *gin.Context)   { ok(c, gin.H{"message": "not implemented"}) }
-func (s *Server) listBackups(c *gin.Context)       { ok(c, []gin.H{}) }
+func (s *Server) backupDatabase(c *gin.Context)  { ok(c, gin.H{"message": "not implemented"}) }
+func (s *Server) restoreDatabase(c *gin.Context) { ok(c, gin.H{"message": "not implemented"}) }
+func (s *Server) listBackups(c *gin.Context)     { ok(c, []gin.H{}) }
+
+// --- Environment Variable Management ---
+
+func (s *Server) listEnvVars(c *gin.Context) {
+	serviceID := c.Param("id")
+	rows, err := s.db.Query("SELECT id, service_id, key, value, is_secret FROM environment_variables WHERE service_id = ? ORDER BY key", serviceID)
+	if err != nil {
+		ok(c, []gin.H{})
+		return
+	}
+	defer rows.Close()
+
+	var vars []gin.H
+	for rows.Next() {
+		var id, svcID, key, value string
+		var isSecret int
+		rows.Scan(&id, &svcID, &key, &value, &isSecret)
+		displayValue := value
+		if isSecret == 1 {
+			displayValue = "******"
+		}
+		vars = append(vars, gin.H{
+			"id": id, "service_id": svcID, "key": key,
+			"value": displayValue, "is_secret": isSecret == 1,
+		})
+	}
+	if vars == nil {
+		vars = []gin.H{}
+	}
+	ok(c, vars)
+}
+
+func (s *Server) createEnvVar(c *gin.Context) {
+	serviceID := c.Param("id")
+	var req struct {
+		Key      string `json:"key" binding:"required"`
+		Value    string `json:"value" binding:"required"`
+		IsSecret bool   `json:"is_secret"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	id := generateID()
+	_, err := s.db.Exec(
+		"INSERT INTO environment_variables (id, service_id, key, value, is_secret) VALUES (?, ?, ?, ?, ?)",
+		id, serviceID, req.Key, req.Value, boolToInt(req.IsSecret),
+	)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "create env var failed: "+err.Error())
+		return
+	}
+	displayValue := req.Value
+	if req.IsSecret {
+		displayValue = "******"
+	}
+	ok(c, gin.H{"id": id, "service_id": serviceID, "key": req.Key, "value": displayValue, "is_secret": req.IsSecret})
+}
+
+func (s *Server) updateEnvVar(c *gin.Context) {
+	varID := c.Param("varId")
+	var req struct {
+		Key      string `json:"key"`
+		Value    string `json:"value"`
+		IsSecret *bool  `json:"is_secret"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	updates := []string{}
+	args := []any{}
+	if req.Key != "" {
+		updates = append(updates, "key = ?")
+		args = append(args, req.Key)
+	}
+	if req.Value != "" {
+		updates = append(updates, "value = ?")
+		args = append(args, req.Value)
+	}
+	if req.IsSecret != nil {
+		updates = append(updates, "is_secret = ?")
+		args = append(args, boolToInt(*req.IsSecret))
+	}
+	if len(updates) == 0 {
+		fail(c, http.StatusBadRequest, "no fields to update")
+		return
+	}
+	args = append(args, varID)
+	query := "UPDATE environment_variables SET " + strings.Join(updates, ", ") + " WHERE id = ?"
+	_, err := s.db.Exec(query, args...)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "update env var failed: "+err.Error())
+		return
+	}
+	ok(c, gin.H{"updated": true})
+}
+
+func (s *Server) deleteEnvVar(c *gin.Context) {
+	varID := c.Param("varId")
+	_, err := s.db.Exec("DELETE FROM environment_variables WHERE id = ?", varID)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "delete env var failed: "+err.Error())
+		return
+	}
+	ok(c, gin.H{"deleted": true})
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func jsonEscape(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Sprintf("%q", s)
+	}
+	return string(b)
+}
 
 func (s *Server) listEndpoints(c *gin.Context) {
 	rows, err := s.db.Query("SELECT id, service_id, domain, domain_type, tunnel_type, ssl_status FROM endpoints ORDER BY created_at DESC")

@@ -31,13 +31,19 @@ func (s *Server) generateToken(username, role string) (string, error) {
 
 func (s *Server) authMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		var tokenStr string
 		auth := c.GetHeader("Authorization")
-		if len(auth) < 7 || auth[:7] != "Bearer " {
+		if len(auth) >= 7 && auth[:7] == "Bearer " {
+			tokenStr = auth[7:]
+		} else {
+			// Support token via query parameter for SSE connections (EventSource cannot set headers)
+			tokenStr = c.Query("token")
+		}
+		if tokenStr == "" {
 			fail(c, http.StatusUnauthorized, "unauthorized")
 			c.Abort()
 			return
 		}
-		tokenStr := auth[7:]
 		claims := &Claims{}
 		token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
 			return s.secret, nil
