@@ -50,7 +50,7 @@ func (h *HealthChecker) checkAll() {
 }
 
 func (h *HealthChecker) isContainerRunning(containerID string) bool {
-	out, err := h.wsl.Run(fmt.Sprintf("nerdctl ps -q -f id=%s 2>/dev/null", containerID))
+	out, err := h.wsl.RunArgs("nerdctl", "ps", "-q", "-f", "id="+containerID)
 	if err != nil {
 		return false
 	}
@@ -64,7 +64,7 @@ func (h *HealthChecker) handleCrash(serviceID, containerID string, autoRestart b
 		return
 	}
 
-	_, err := h.wsl.Run(fmt.Sprintf("nerdctl start %s 2>/dev/null", containerID))
+	_, err := h.wsl.RunArgs("nerdctl", "start", containerID)
 	if err != nil {
 		h.db.Exec("UPDATE services SET status='error', updated_at=datetime('now') WHERE id=?", serviceID)
 		h.addAlert(serviceID, "critical", fmt.Sprintf("服务 %s 重启失败: %v", serviceID, err))

@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/homeserv/homeserv/internal/api"
@@ -14,6 +17,7 @@ import (
 	"github.com/homeserv/homeserv/internal/database"
 	"github.com/homeserv/homeserv/internal/logger"
 	"github.com/homeserv/homeserv/internal/resource"
+	"github.com/homeserv/homeserv/internal/singleinstance"
 	"github.com/homeserv/homeserv/internal/tray"
 	"github.com/homeserv/homeserv/internal/wsl"
 	ui "github.com/homeserv/homeserv/ui"
@@ -21,15 +25,33 @@ import (
 )
 
 func main() {
+	// Lock main goroutine to the main OS thread - required for Windows GUI
+	runtime.LockOSThread()
+
+	// Single instance check
+	if !singleinstance.CheckOrCreate("HomeServ") {
+		fmt.Println("HomeServ is already running.")
+		os.Exit(0)
+	}
+
 	cfg := config.Load()
 
-	for i, arg := range os.Args[1:] {
+	minimized := false
+	args := os.Args[1:]
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		switch arg {
 		case "--dev":
 			cfg.DevMode = true
+		case "--minimized":
+			minimized = true
 		case "--port":
-			if i+1 < len(os.Args) {
-				fmt.Sscanf(os.Args[i+2], "%d", &cfg.APIPort)
+			if i+1 < len(args) {
+				port, err := strconv.Atoi(args[i+1])
+				if err == nil && port >= 1 && port <= 65535 {
+					cfg.APIPort = port
+				}
+				i++
 			}
 		}
 	}
@@ -47,6 +69,9 @@ func main() {
 	defer log.Close()
 
 	log.Info("HomeServ starting...")
+	if minimized {
+		log.Info("Starting minimized to tray")
+	}
 	log.Info("Data directory: %s", cfg.DataDir)
 
 	db, err := database.Open(cfg.DBPath)
@@ -63,15 +88,18 @@ func main() {
 	log.Info("Database migrated successfully")
 
 	wslMgr := wsl.NewManager()
-	log.Info("WSL2 available: %v, dist exists: %v", wslMgr.IsAvailable(), wslMgr.DistExists())
+	srv, err := api.NewServer(db, wslMgr, cfg.DataDir)
+	if err != nil {
+		log.Error("init API server failed: %v", err)
+		os.Exit(1)
+	}
 
-	srv := api.NewServer(db, wslMgr)
-
-	healthChecker := resource.NewHealthChecker(wslMgr, db)
-	healthChecker.Start(30 * time.Second)
-	log.Info("Health checker started (30s interval)")
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	// Start HTTP server immediately - don't block on WSL checks
+	listenAddr := "127.0.0.1:0"
+	if cfg.APIPort > 0 {
+		listenAddr = fmt.Sprintf("127.0.0.1:%d", cfg.APIPort)
+	}
+	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		log.Error("listen failed: %v", err)
 		os.Exit(1)
@@ -95,8 +123,14 @@ func main() {
 		}
 	}
 
+	httpServer := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    1 << 20,
+	}
 	go func() {
-		if err := http.Serve(listener, mux); err != nil {
+		if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Error("server error: %v", err)
 		}
 	}()
@@ -104,6 +138,26 @@ func main() {
 	apiURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	log.Info("HomeServ is ready! %s", apiURL)
 
+	// All slow background operations run AFTER the server starts,
+	// so they never block window creation
+	go func() {
+		log.Info("WSL2 available: %v, dist exists: %v", wslMgr.IsAvailable(), wslMgr.DistExists())
+
+		// Health checker
+		healthChecker := resource.NewHealthChecker(wslMgr, db)
+		healthChecker.Start(30 * time.Second)
+		log.Info("Health checker started (30s interval)")
+
+		// Recover services that were running before restart
+		srv.RecoverServices()
+		log.Info("Service recovery check completed")
+
+		// Start auto-backup scheduler
+		srv.GetBackupManager().StartAutoBackup(1 * time.Hour)
+		log.Info("Auto-backup scheduler started")
+	}()
+
+	// Set up tray icon on the main thread
 	t := tray.NewTray("HomeServ")
 	t.AddItem("打开 HomeServ", func() {
 		openBrowser(apiURL)
@@ -111,24 +165,40 @@ func main() {
 	t.AddItem("退出", func() {
 		t.Quit()
 	})
-
 	if err := t.Run(); err != nil {
 		log.Error("tray init failed: %v", err)
 	}
 
-	w := webview.New(true)
-	defer w.Destroy()
-	w.SetTitle("HomeServ")
-	w.SetSize(1200, 800, webview.HintNone)
-	w.Navigate(apiURL)
-	w.Run()
+	if minimized {
+		// Tray-only mode
+		log.Info("Running in tray-only mode")
+		t.RunMessageLoop()
+	} else {
+		// Window mode: create webview and run its message loop on the main thread.
+		w := webview.New(cfg.DevMode)
+		if w == nil {
+			// WebView2 runtime not available - fall back to opening browser
+			log.Error("WebView2 initialization failed, opening in browser instead")
+			openBrowser(apiURL)
+			t.RunMessageLoop()
+		} else {
+			w.SetTitle("HomeServ")
+			w.SetSize(1200, 800, webview.HintNone)
+			w.Navigate(apiURL)
+			w.Run()
+			w.Destroy()
+			t.Quit()
+		}
+	}
 
-	<-t.QuitCh()
+	// Clean up tray icon and window
+	t.Cleanup()
+
 	log.Info("HomeServ stopped")
 }
 
 func openBrowser(url string) {
-	exec.Command("cmd", "/c", "start", url).Start()
+	exec.Command("cmd", "/c", "start", strings.ReplaceAll(url, "&", "^&")).Start()
 }
 
 type spaHandler struct {

@@ -10,3 +10,10 @@ func generateID() string {
 	rand.Read(b)
 	return fmt.Sprintf("%x", b)
 }
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"time"
 
@@ -8,6 +9,11 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	jwtIssuer   = "homeserv"
+	jwtAudience = "homeserv-api"
 )
 
 type Claims struct {
@@ -23,6 +29,9 @@ func (s *Server) generateToken(username, role string) (string, error) {
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(7 * 24 * time.Hour)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			Issuer:    jwtIssuer,
+			Audience:  jwt.ClaimStrings{jwtAudience},
+			Subject:   username,
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -46,8 +55,11 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 		}
 		claims := &Claims{}
 		token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (any, error) {
+			if t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
+				return nil, fmt.Errorf("unexpected signing method: %s", t.Method.Alg())
+			}
 			return s.secret, nil
-		})
+		}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer(jwtIssuer), jwt.WithAudience(jwtAudience))
 		if err != nil || !token.Valid {
 			fail(c, http.StatusUnauthorized, "invalid token")
 			c.Abort()
@@ -59,15 +71,35 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 	}
 }
 
+func (s *Server) adminMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		role, _ := c.Get("role")
+		if role != "admin" {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": -1, "message": "admin access required"})
+			return
+		}
+		c.Next()
+	}
+}
+
 func (s *Server) authStatus(c *gin.Context) {
 	var count int
-	s.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count); err != nil {
+		fail(c, http.StatusInternalServerError, "check initialization status failed")
+		return
+	}
 	ok(c, gin.H{"initialized": count > 0})
 }
 
 func (s *Server) authSetup(c *gin.Context) {
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
+
 	var count int
-	s.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count); err != nil {
+		fail(c, http.StatusInternalServerError, "check initialization status failed")
+		return
+	}
 	if count > 0 {
 		fail(c, http.StatusConflict, "already initialized")
 		return
@@ -75,7 +107,7 @@ func (s *Server) authSetup(c *gin.Context) {
 
 	var req struct {
 		Username string `json:"username" binding:"required,min=2,max=64"`
-		Password string `json:"password" binding:"required,min=6"`
+		Password string `json:"password" binding:"required,min=10,max=128"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
@@ -98,14 +130,18 @@ func (s *Server) authSetup(c *gin.Context) {
 		return
 	}
 
-	token, _ := s.generateToken(req.Username, "admin")
+	token, err := s.generateToken(req.Username, "admin")
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "generate token failed")
+		return
+	}
 	ok(c, gin.H{"token": token, "username": req.Username})
 }
 
 func (s *Server) authLogin(c *gin.Context) {
 	var req struct {
 		Username string `json:"username" binding:"required"`
-		Password string `json:"password" binding:"required"`
+		Password string `json:"password" binding:"required,max=128"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
@@ -126,7 +162,15 @@ func (s *Server) authLogin(c *gin.Context) {
 		fail(c, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+	if role != "admin" {
+		fail(c, http.StatusForbidden, "administrator account required")
+		return
+	}
 
-	token, _ := s.generateToken(req.Username, role)
+	token, err := s.generateToken(req.Username, role)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "generate token failed")
+		return
+	}
 	ok(c, gin.H{"token": token, "username": req.Username})
 }

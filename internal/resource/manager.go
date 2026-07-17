@@ -1,7 +1,6 @@
 package resource
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -80,7 +79,7 @@ func (m *Manager) GetHostResources() (*HostResources, error) {
 }
 
 func (m *Manager) GetContainerResources(containerID string) (*ContainerResources, error) {
-	out, err := m.wsl.Run(fmt.Sprintf("nerdctl stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' %s", containerID))
+	out, err := m.wsl.RunArgs("nerdctl", "stats", "--no-stream", "--format", "{{.CPUPerc}} {{.MemUsage}}", containerID)
 	if err != nil {
 		return &ContainerResources{ContainerID: containerID}, nil
 	}

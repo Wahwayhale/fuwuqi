@@ -58,10 +58,7 @@ func (m *Manager) GetNetworkStatus() *NetworkStatus {
 }
 
 func (m *Manager) CheckIPv6Public() (bool, string) {
-	m.wsl.SetTimeout(10 * time.Second)
-	defer m.wsl.SetTimeout(60 * time.Second)
-
-	out, err := m.wsl.Run("curl -6 -s --max-time 5 https://ifconfig.co 2>/dev/null")
+	out, err := m.wsl.RunWithTimeout(10*time.Second, "curl -6 -s --max-time 5 https://ifconfig.co 2>/dev/null")
 	if err != nil {
 		return false, ""
 	}

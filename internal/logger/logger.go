@@ -26,7 +26,12 @@ func New(logDir string) (*Logger, error) {
 		return nil, fmt.Errorf("open log file: %w", err)
 	}
 
-	mw := io.MultiWriter(os.Stdout, f)
+	// In Windows GUI mode (windowsgui), os.Stdout may be an invalid handle.
+	// Use a safe multi-writer that continues writing to file even if stdout fails.
+	mw := &safeMultiWriter{writers: []io.Writer{f}}
+	if isStdoutAvailable() {
+		mw.writers = append(mw.writers, os.Stdout)
+	}
 
 	return &Logger{
 		infoLog:  log.New(mw, "[INFO]  ", log.Ldate|log.Ltime|log.Lshortfile),
@@ -47,4 +52,26 @@ func (l *Logger) Close() {
 	if l.file != nil {
 		l.file.Close()
 	}
+}
+
+// safeMultiWriter writes to all writers, ignoring errors from individual writers
+// so that a failed stdout (e.g. in Windows GUI mode) doesn't prevent file logging.
+type safeMultiWriter struct {
+	writers []io.Writer
+}
+
+func (s *safeMultiWriter) Write(p []byte) (int, error) {
+	for _, w := range s.writers {
+		w.Write(p)
+	}
+	return len(p), nil
+}
+
+func isStdoutAvailable() bool {
+	if os.Stdout == nil {
+		return false
+	}
+	// Try a zero-length write to check if stdout is writable
+	_, err := os.Stdout.Write(nil)
+	return err == nil
 }

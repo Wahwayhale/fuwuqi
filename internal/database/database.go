@@ -3,6 +3,7 @@ package database
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -12,7 +13,8 @@ type DB struct {
 }
 
 func Open(dbPath string) (*DB, error) {
-	db, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&_busy_timeout=5000")
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -103,21 +105,84 @@ func (db *DB) Migrate() error {
 			resolved INTEGER NOT NULL DEFAULT 0,
 			created_at DATETIME NOT NULL DEFAULT (datetime('now'))
 		)`,
-		`CREATE TABLE IF NOT EXISTS runtime_state (
-			id TEXT PRIMARY KEY DEFAULT 'singleton',
-			wsl2_installed INTEGER NOT NULL DEFAULT 0,
-			containerd_ready INTEGER NOT NULL DEFAULT 0,
-			traefik_ready INTEGER NOT NULL DEFAULT 0,
-			runtime_version TEXT DEFAULT '',
-			last_check DATETIME
+		// Phase 1: deploy logs + webhook secret
+		`ALTER TABLE services ADD COLUMN webhook_secret TEXT DEFAULT ''`,
+		`CREATE TABLE IF NOT EXISTS deploy_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			service_id TEXT NOT NULL,
+			step TEXT NOT NULL,
+			message TEXT NOT NULL,
+			level TEXT NOT NULL DEFAULT 'info',
+			created_at DATETIME NOT NULL DEFAULT (datetime('now'))
 		)`,
-		`INSERT OR IGNORE INTO runtime_state (id) VALUES ('singleton')`,
+		// Phase 2: add level column to deploy_logs if missing (for upgrades)
+		`ALTER TABLE deploy_logs ADD COLUMN level TEXT NOT NULL DEFAULT 'info'`,
+		`ALTER TABLE deploy_logs ADD COLUMN job_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_deploy_logs_job_id ON deploy_logs(job_id, id)`,
+		`CREATE TABLE IF NOT EXISTS jobs (
+			id TEXT PRIMARY KEY,
+			type TEXT NOT NULL,
+			target_id TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL,
+			stage TEXT NOT NULL DEFAULT '',
+			progress INTEGER NOT NULL DEFAULT 0,
+			message TEXT NOT NULL DEFAULT '',
+			error TEXT NOT NULL DEFAULT '',
+			lock_key TEXT NOT NULL DEFAULT '',
+			cancel_requested INTEGER NOT NULL DEFAULT 0,
+			cancelable INTEGER NOT NULL DEFAULT 1,
+			created_at DATETIME NOT NULL DEFAULT (datetime('now')),
+			started_at DATETIME,
+			finished_at DATETIME,
+			updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
+		)`,
+		`ALTER TABLE jobs ADD COLUMN cancelable INTEGER NOT NULL DEFAULT 1`,
+		`CREATE INDEX IF NOT EXISTS idx_jobs_state_updated ON jobs(state, updated_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_jobs_target ON jobs(type, target_id, created_at DESC)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_active_lock ON jobs(lock_key)
+			WHERE lock_key != '' AND state IN ('queued', 'running')`,
+		`CREATE TABLE IF NOT EXISTS deployment_revisions (
+			id TEXT PRIMARY KEY,
+			service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+			job_id TEXT NOT NULL DEFAULT '',
+			image_tag TEXT NOT NULL,
+			source_commit TEXT NOT NULL DEFAULT '',
+			config_json TEXT NOT NULL DEFAULT '{}',
+			state TEXT NOT NULL,
+			health_message TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL DEFAULT (datetime('now')),
+			activated_at DATETIME
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_deployment_revisions_service_created
+			ON deployment_revisions(service_id, created_at DESC)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_deployment_revisions_active_service
+			ON deployment_revisions(service_id) WHERE state = 'active'`,
+		// Phase 5: settings table
+		`CREATE TABLE IF NOT EXISTS settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		)`,
+		`INSERT OR IGNORE INTO settings (key, value) VALUES ('autostart', '0')`,
+		`INSERT OR IGNORE INTO settings (key, value) VALUES ('version', '0.3.0')`,
 	}
-
+	// Ignore "duplicate column" errors for ALTER TABLE
 	for _, m := range migrations {
 		if _, err := db.Exec(m); err != nil {
-			return fmt.Errorf("run migration: %w\nSQL: %s", err, m)
+			if !strings.Contains(err.Error(), "duplicate column") {
+				return fmt.Errorf("run migration: %w\nSQL: %s", err, m)
+			}
 		}
 	}
 	return nil
+}
+
+func (db *DB) GetSetting(key string) (string, error) {
+	var val string
+	err := db.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&val)
+	return val, err
+}
+
+func (db *DB) SetSetting(key, val string) error {
+	_, err := db.Exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?", key, val, val)
+	return err
 }

@@ -8,42 +8,47 @@ import (
 )
 
 var (
-	kernel32        = syscall.NewLazyDLL("kernel32.dll")
-	user32          = syscall.NewLazyDLL("user32.dll")
-	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
-	procCreatePopupMenu   = user32.NewProc("CreatePopupMenu")
-	procAppendMenuW       = user32.NewProc("AppendMenuW")
-	procCreateWindowExW   = user32.NewProc("CreateWindowExW")
-	procDefWindowProcW    = user32.NewProc("DefWindowProcW")
-	procRegisterClassExW  = user32.NewProc("RegisterClassExW")
-	procLoadCursorW       = user32.NewProc("LoadCursorW")
-	procShowWindow        = user32.NewProc("ShowWindow")
-	procUpdateWindow      = user32.NewProc("UpdateWindow")
-	procGetMessageW       = user32.NewProc("GetMessageW")
-	procPostQuitMessage   = user32.NewProc("PostQuitMessage")
-	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
-	procDestroyWindow     = user32.NewProc("DestroyWindow")
-	procPostMessageW      = user32.NewProc("PostMessageW")
-	procShellNotifyIconW  = syscall.NewLazyDLL("shell32.dll").NewProc("Shell_NotifyIconW")
+	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
+	user32                    = syscall.NewLazyDLL("user32.dll")
+	procGetModuleHandleW      = kernel32.NewProc("GetModuleHandleW")
+	procGetCurrentThreadId    = kernel32.NewProc("GetCurrentThreadId")
+	procCreatePopupMenu       = user32.NewProc("CreatePopupMenu")
+	procAppendMenuW           = user32.NewProc("AppendMenuW")
+	procCreateWindowExW       = user32.NewProc("CreateWindowExW")
+	procDefWindowProcW        = user32.NewProc("DefWindowProcW")
+	procRegisterClassExW      = user32.NewProc("RegisterClassExW")
+	procLoadCursorW           = user32.NewProc("LoadCursorW")
+	procShowWindow            = user32.NewProc("ShowWindow")
+	procUpdateWindow          = user32.NewProc("UpdateWindow")
+	procGetMessageW           = user32.NewProc("GetMessageW")
+	procTranslateMessage      = user32.NewProc("TranslateMessage")
+	procDispatchMessageW      = user32.NewProc("DispatchMessageW")
+	procPostQuitMessage       = user32.NewProc("PostQuitMessage")
+	procPostThreadMessageW    = user32.NewProc("PostThreadMessageW")
+	procSetForegroundWindow   = user32.NewProc("SetForegroundWindow")
+	procDestroyWindow         = user32.NewProc("DestroyWindow")
+	procPostMessageW          = user32.NewProc("PostMessageW")
+	procShellNotifyIconW      = syscall.NewLazyDLL("shell32.dll").NewProc("Shell_NotifyIconW")
 )
 
 const (
-	WM_COMMAND    = 0x0111
-	WM_DESTROY    = 0x0002
-	WM_APP        = 0x8000
-	WM_TRAYICON   = WM_APP + 1
+	WM_COMMAND       = 0x0111
+	WM_DESTROY       = 0x0002
+	WM_QUIT          = 0x0012
+	WM_APP           = 0x8000
+	WM_TRAYICON      = WM_APP + 1
 	WM_LBUTTONDBLCLK = 0x0203
-	MF_STRING     = 0x0000
-	MF_SEPARATOR  = 0x0800
-	NIM_ADD       = 0x00000000
-	NIM_DELETE    = 0x00000002
-	NIF_MESSAGE   = 0x00000001
-	NIF_ICON      = 0x00000002
-	NIF_TIP       = 0x00000004
-	WS_OVERLAPPED = 0x00000000
-	CW_USEDEFAULT = ^0x7fffffff
-	IDC_ARROW     = 32512
-	SW_HIDE       = 0
+	MF_STRING        = 0x0000
+	MF_SEPARATOR     = 0x0800
+	NIM_ADD          = 0x00000000
+	NIM_DELETE       = 0x00000002
+	NIF_MESSAGE      = 0x00000001
+	NIF_ICON         = 0x00000002
+	NIF_TIP          = 0x00000004
+	WS_OVERLAPPED    = 0x00000000
+	CW_USEDEFAULT    = ^0x7fffffff
+	IDC_ARROW        = 32512
+	SW_HIDE          = 0
 )
 
 type NOTIFYICONDATA struct {
@@ -89,6 +94,8 @@ type Tray struct {
 	mu        sync.Mutex
 	callbacks map[int]func()
 	quit      chan struct{}
+	quitOnce  sync.Once
+	threadID  uint32
 }
 
 func NewTray(title string) *Tray {
@@ -131,8 +138,6 @@ func trayWndProc(hwnd syscall.Handle, msg uint32, wparam uintptr, lparam uintptr
 				}
 			}
 		}
-	case WM_DESTROY:
-		procPostQuitMessage.Call(0)
 	}
 	ret, _, _ := procDefWindowProcW.Call(
 		uintptr(hwnd), uintptr(msg), wparam, lparam,
@@ -140,8 +145,15 @@ func trayWndProc(hwnd syscall.Handle, msg uint32, wparam uintptr, lparam uintptr
 	return ret
 }
 
+// Run creates the tray icon and window on the calling thread.
+// It returns immediately. The calling thread must run a message loop
+// (either via webview.Run() or Tray.RunMessageLoop()) to process tray events.
 func (t *Tray) Run() error {
 	globalTray = t
+
+	// Capture the current thread ID so Quit() can post WM_QUIT to this thread
+	tid, _, _ := procGetCurrentThreadId.Call()
+	t.threadID = uint32(tid)
 
 	hInstance, _, _ := procGetModuleHandleW.Call(0)
 
@@ -195,38 +207,54 @@ func (t *Tray) Run() error {
 	}
 	procShellNotifyIconW.Call(NIM_ADD, uintptr(unsafe.Pointer(&nid)))
 
-	go func() {
-		var msg struct {
-			HWnd    syscall.Handle
-			Message uint32
-			WParam  uintptr
-			LParam  uintptr
-			Time    uint32
-			Pt      struct{ X, Y int32 }
-		}
-		for {
-			ret, _, _ := procGetMessageW.Call(
-				uintptr(unsafe.Pointer(&msg)), 0, 0, 0,
-			)
-			if ret == 0 {
-				break
-			}
-		}
-		close(t.quit)
-	}()
-
 	return nil
 }
 
-func (t *Tray) Quit() {
-	nid := NOTIFYICONDATA{
-		CbSize: uint32(unsafe.Sizeof(NOTIFYICONDATA{})),
-		HWnd:   t.hwnd,
-		UID:    1,
+// RunMessageLoop runs a standard Windows message loop on the calling thread.
+// Blocks until WM_QUIT is received. Use this when there's no webview to run its own loop.
+func (t *Tray) RunMessageLoop() {
+	var msg struct {
+		HWnd    syscall.Handle
+		Message uint32
+		WParam  uintptr
+		LParam  uintptr
+		Time    uint32
+		Pt      struct{ X, Y int32 }
 	}
-	procShellNotifyIconW.Call(NIM_DELETE, uintptr(unsafe.Pointer(&nid)))
-	procDestroyWindow.Call(uintptr(t.hwnd))
-	procPostQuitMessage.Call(0)
+	for {
+		ret, _, _ := procGetMessageW.Call(
+			uintptr(unsafe.Pointer(&msg)), 0, 0, 0,
+		)
+		if ret == 0 {
+			break
+		}
+		procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
+	}
+	t.quitOnce.Do(func() { close(t.quit) })
+}
+
+// Quit posts WM_QUIT to the thread that called Run(), causing the message loop to exit.
+func (t *Tray) Quit() {
+	if t.threadID != 0 {
+		procPostThreadMessageW.Call(uintptr(t.threadID), WM_QUIT, 0, 0)
+	}
+	t.quitOnce.Do(func() { close(t.quit) })
+}
+
+// Cleanup removes the tray icon and destroys the hidden window.
+// Must be called from the same thread that called Run().
+func (t *Tray) Cleanup() {
+	if t.hwnd != 0 {
+		nid := NOTIFYICONDATA{
+			CbSize: uint32(unsafe.Sizeof(NOTIFYICONDATA{})),
+			HWnd:   t.hwnd,
+			UID:    1,
+		}
+		procShellNotifyIconW.Call(NIM_DELETE, uintptr(unsafe.Pointer(&nid)))
+		procDestroyWindow.Call(uintptr(t.hwnd))
+		t.hwnd = 0
+	}
 }
 
 func (t *Tray) QuitCh() <-chan struct{} {
