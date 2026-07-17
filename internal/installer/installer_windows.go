@@ -3,16 +3,8 @@
 package installer
 
 import (
-	"syscall"
 	"golang.org/x/sys/windows/registry"
 )
-
-func execProcAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-	}
-}
 
 func checkRegistryKey(path string) bool {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, path, registry.QUERY_VALUE)

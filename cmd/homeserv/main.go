@@ -19,6 +19,7 @@ import (
 	"github.com/homeserv/homeserv/internal/resource"
 	"github.com/homeserv/homeserv/internal/singleinstance"
 	"github.com/homeserv/homeserv/internal/tray"
+	"github.com/homeserv/homeserv/internal/winproc"
 	"github.com/homeserv/homeserv/internal/wsl"
 	ui "github.com/homeserv/homeserv/ui"
 	webview "github.com/jchv/go-webview2"
@@ -198,7 +199,9 @@ func main() {
 }
 
 func openBrowser(url string) {
-	exec.Command("cmd", "/c", "start", strings.ReplaceAll(url, "&", "^&")).Start()
+	cmd := exec.Command("cmd", "/c", "start", strings.ReplaceAll(url, "&", "^&"))
+	winproc.Hide(cmd)
+	_ = cmd.Start()
 }
 
 type spaHandler struct {

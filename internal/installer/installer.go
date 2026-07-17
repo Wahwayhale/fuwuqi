@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/homeserv/homeserv/internal/winproc"
 	"github.com/homeserv/homeserv/internal/wsl"
 )
 
@@ -185,7 +186,7 @@ func (inst *Installer) checkWSL2Feature() ComponentStatus {
 	_ = wslExe
 
 	cmd := exec.Command("wsl.exe", "--status")
-	cmd.SysProcAttr = execProcAttr()
+	winproc.Hide(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		cs.Detail = "WSL2 功能未启用或未正确安装"
@@ -203,7 +204,7 @@ func (inst *Installer) checkWSL2Feature() ComponentStatus {
 	} else {
 		// Try wsl --list --verbose to check default version
 		cmd2 := exec.Command("wsl.exe", "-l", "-v")
-		cmd2.SysProcAttr = execProcAttr()
+		winproc.Hide(cmd2)
 		out2, _ := cmd2.CombinedOutput()
 		if strings.Contains(string(out2), "VERSION") && strings.Contains(string(out2), "2") {
 			cs.Installed = true
@@ -354,7 +355,7 @@ func (inst *Installer) InstallWSL2() error {
 
 	// Enable WSL feature
 	cmd := exec.Command("dism.exe", "/online", "/enable-feature", "/featurename:Microsoft-Windows-Subsystem-Linux", "/all", "/norestart")
-	cmd.SysProcAttr = execProcAttr()
+	winproc.Hide(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		// Check if already enabled
@@ -367,7 +368,7 @@ func (inst *Installer) InstallWSL2() error {
 
 	// Enable Virtual Machine Platform
 	cmd = exec.Command("dism.exe", "/online", "/enable-feature", "/featurename:VirtualMachinePlatform", "/all", "/norestart")
-	cmd.SysProcAttr = execProcAttr()
+	winproc.Hide(cmd)
 	out, err = cmd.CombinedOutput()
 	if err != nil {
 		if !strings.Contains(string(out), "已启用") && !strings.Contains(string(out), "already") {
@@ -378,7 +379,7 @@ func (inst *Installer) InstallWSL2() error {
 
 	// Set WSL2 as default version
 	cmd = exec.Command("wsl.exe", "--set-default-version", "2")
-	cmd.SysProcAttr = execProcAttr()
+	winproc.Hide(cmd)
 	cmd.Run()
 	inst.addProgress("wsl2", "WSL2 已设为默认版本", "success")
 

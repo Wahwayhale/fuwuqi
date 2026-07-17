@@ -7,6 +7,8 @@ import (
 	"io"
 	"os/exec"
 	"time"
+
+	"github.com/homeserv/homeserv/internal/winproc"
 )
 
 const distName = "HomeServ"
@@ -23,13 +25,16 @@ func (m *Manager) IsAvailable() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "wsl.exe", "--status")
+	winproc.Hide(cmd)
 	return cmd.Run() == nil
 }
 
 func (m *Manager) DistExists() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, _ := exec.CommandContext(ctx, "wsl.exe", "-l", "-q").Output()
+	cmd := exec.CommandContext(ctx, "wsl.exe", "-l", "-q")
+	winproc.Hide(cmd)
+	out, _ := cmd.Output()
 	return bytes.Contains(out, []byte(distName))
 }
 
@@ -42,6 +47,7 @@ func (m *Manager) Import(installDir, rootfsPath string) error {
 		rootfsPath,
 		"--version", "2",
 	)
+	winproc.Hide(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("wsl import failed: %s: %w", string(out), err)
@@ -65,6 +71,7 @@ func (m *Manager) RunContextWithTimeout(parent context.Context, timeout time.Dur
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "wsl.exe", "-d", distName, "--", "bash", "-c", command)
+	winproc.Hide(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("wsl run failed: %s: %w", string(out), err)
@@ -89,6 +96,7 @@ func (m *Manager) RunArgsContextWithTimeout(parent context.Context, timeout time
 	defer cancel()
 	cmdArgs := append([]string{"-d", distName, "--", executable}, args...)
 	cmd := exec.CommandContext(ctx, "wsl.exe", cmdArgs...)
+	winproc.Hide(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("wsl execute %s failed: %s: %w", executable, string(out), err)
@@ -104,6 +112,7 @@ func (m *Manager) WriteFileContext(parent context.Context, path string, data []b
 	ctx, cancel := context.WithTimeout(parent, defaultTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "wsl.exe", "-d", distName, "--", "tee", path)
+	winproc.Hide(cmd)
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.Stdout = io.Discard
 	var stderr bytes.Buffer

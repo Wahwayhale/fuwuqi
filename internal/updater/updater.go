@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/homeserv/homeserv/internal/winproc"
 )
 
 const (
@@ -623,7 +625,9 @@ func escapeBatchPath(path string) string {
 }
 
 func launchUpdater(batchPath string) error {
-	return exec.Command("cmd.exe", "/d", "/c", batchPath).Start()
+	cmd := exec.Command("cmd.exe", "/d", "/c", batchPath)
+	winproc.Hide(cmd)
+	return cmd.Start()
 }
 
 func GetCurrentVersion() string {
