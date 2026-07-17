@@ -176,12 +176,6 @@ export function ServiceDetailPage() {
   const [showWebhookEditor, setShowWebhookEditor] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
-    if (service?.webhook_secret !== undefined) {
-      setWebhookSecret(service.webhook_secret || '');
-    }
-  }, [service?.webhook_secret]);
-
   const handleSaveWebhook = async () => {
     if (!id) return;
     try {
@@ -580,10 +574,10 @@ export function ServiceDetailPage() {
             onClick={() => setShowWebhookEditor(!showWebhookEditor)}
             className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs transition-colors"
           >
-            {service.webhook_secret ? '修改密钥' : '设置密钥'}
+            {service.webhook_secret_set ? '修改密钥' : '设置密钥'}
           </button>
         </div>
-        {service.webhook_secret ? (
+        {service.webhook_secret_set ? (
           <div className="space-y-2">
             <div className="flex items-center justify-between p-2 bg-slate-800 rounded-lg">
               <div className="flex-1 min-w-0">
@@ -629,7 +623,7 @@ export function ServiceDetailPage() {
               />
             </div>
             <div className="flex gap-2 justify-end">
-              <button onClick={() => { setShowWebhookEditor(false); setWebhookSecret(service.webhook_secret || ''); }} className="px-3 py-1 text-xs text-slate-400 hover:text-white">取消</button>
+              <button onClick={() => { setShowWebhookEditor(false); setWebhookSecret(''); }} className="px-3 py-1 text-xs text-slate-400 hover:text-white">取消</button>
               <button onClick={handleSaveWebhook} className="px-3 py-1 text-xs bg-blue-600 hover:bg-blue-700 text-white rounded transition-colors">保存</button>
             </div>
           </div>

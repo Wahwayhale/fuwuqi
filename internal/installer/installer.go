@@ -1,6 +1,8 @@
 package installer
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +23,18 @@ const (
 	nerdctlVersion     = "2.0.4"
 	traefikVersion     = "v3.4.0"
 	cloudflaredVersion = "2026.6.1"
+)
+
+// Pinned SHA256 checksums for every downloaded artifact (versions above are
+// pinned, so the hashes are stable). nerdctl/traefik values come from the
+// upstream release checksum files; the Alpine value from the official .sha256
+// sidecar; cloudflared publishes no checksum, so the value is pinned from a
+// verified download of the 2026.6.1 release.
+const (
+	alpineRootfsSHA256 = "1a694899e406ce55d32334c47ac0b2efb6c06d7e878102d1840892ad44cd5239"
+	nerdctlSHA256      = "2f9d22179868db4f0a1daf2fd65f58a24f8a78efd2d9b17659f56bcdce85efd0"
+	traefikSHA256      = "78ceb01a940966c88ab6818d33655e89a50cb7626485c02e28662f79f27f77df"
+	cloudflaredSHA256  = "5861a10a438fe8ddcfebb3b830f83966cbf193edafce0fe2eeb198fbae1f7a22"
 )
 
 // ProgressEntry represents a single installation progress log entry.
@@ -467,6 +481,11 @@ func (inst *Installer) createDistro() error {
 	} else {
 		inst.addProgress("distro", "使用已缓存的 rootfs", "info")
 	}
+	if err := verifyFileSHA256(rootfsPath, alpineRootfsSHA256); err != nil {
+		// A corrupt or tampered cache must not be imported; drop it.
+		os.Remove(rootfsPath)
+		return fmt.Errorf("verify rootfs: %w", err)
+	}
 
 	inst.addProgress("distro", "创建 HomeServ WSL2 实例...", "info")
 	instDir := filepath.Join(inst.dataDir, "wsl")
@@ -500,6 +519,25 @@ func (inst *Installer) downloadFile(url, dest string) error {
 	return err
 }
 
+// verifyFileSHA256 checks that the file at path matches the expected hex-encoded
+// SHA256 digest.
+func verifyFileSHA256(path, wantHex string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return fmt.Errorf("hash %s: %w", path, err)
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if got != strings.ToLower(strings.TrimSpace(wantHex)) {
+		return fmt.Errorf("SHA256 mismatch for %s: got %s, want %s", filepath.Base(path), got, wantHex)
+	}
+	return nil
+}
+
 func (inst *Installer) configureLinux() error {
 	script := `
 set -e
@@ -531,12 +569,13 @@ rc-service containerd start 2>/dev/null || containerd &
 
 # Install nerdctl
 curl -sSL https://github.com/containerd/nerdctl/releases/download/v%s/nerdctl-%s-linux-amd64.tar.gz -o /tmp/nerdctl.tar.gz
+echo "%s  /tmp/nerdctl.tar.gz" | sha256sum -c -
 tar xzf /tmp/nerdctl.tar.gz -C /usr/local/bin nerdctl
 rm /tmp/nerdctl.tar.gz
 
 # Create homeserv network
 nerdctl network create homeserv_internal 2>/dev/null || true
-`, nerdctlVersion, nerdctlVersion)
+`, nerdctlVersion, nerdctlVersion, nerdctlSHA256)
 
 	_, err := inst.wsl.Run(script)
 	return err
@@ -551,6 +590,7 @@ if command -v traefik &>/dev/null; then
 fi
 
 curl -sSL https://github.com/traefik/traefik/releases/download/%s/traefik_%s_linux_amd64.tar.gz -o /tmp/traefik.tar.gz
+echo "%s  /tmp/traefik.tar.gz" | sha256sum -c -
 tar xzf /tmp/traefik.tar.gz -C /usr/local/bin traefik
 rm /tmp/traefik.tar.gz
 chmod +x /usr/local/bin/traefik
@@ -577,7 +617,7 @@ TRAEFIK_CONF
 
 touch /var/lib/homeserv/traefik/acme.json
 chmod 600 /var/lib/homeserv/traefik/acme.json
-`, traefikVersion, traefikVersion[1:])
+`, traefikVersion, traefikVersion[1:], traefikSHA256)
 
 	_, err := inst.wsl.Run(script)
 	return err
@@ -591,9 +631,11 @@ if command -v cloudflared &>/dev/null; then
   exit 0
 fi
 
-curl -sSL https://github.com/cloudflare/cloudflared/releases/download/%s/cloudflared-linux-amd64 -o /usr/local/bin/cloudflared
+curl -sSL https://github.com/cloudflare/cloudflared/releases/download/%s/cloudflared-linux-amd64 -o /tmp/cloudflared
+echo "%s  /tmp/cloudflared" | sha256sum -c -
+mv /tmp/cloudflared /usr/local/bin/cloudflared
 chmod +x /usr/local/bin/cloudflared
-`, cloudflaredVersion)
+`, cloudflaredVersion, cloudflaredSHA256)
 
 	_, err := inst.wsl.Run(script)
 	return err

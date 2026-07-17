@@ -69,7 +69,7 @@ export interface Service {
   restart_count?: number;
   container_id?: string;
   created_at: string;
-  webhook_secret?: string;
+  webhook_secret_set?: boolean;
   webhook_url?: string;
 }
 

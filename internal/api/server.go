@@ -52,12 +52,14 @@ type Server struct {
 	rollbackJob func(context.Context, *jobs.Manager, string, string, string) error
 	dataDir     string
 	setupMu     sync.Mutex
+	loginMu     sync.Mutex
+	loginFails  map[string][]time.Time
 }
 
 func NewServer(db *database.DB, w *wsl.Manager, dataDir string) (*Server, error) {
 	gin.SetMode(gin.ReleaseMode)
 	e := gin.New()
-	e.Use(gin.Recovery())
+	e.Use(securityHeaders(), gin.Recovery())
 
 	secret, err := loadOrCreateJWTSecret(dataDir)
 	if err != nil {
@@ -82,17 +84,18 @@ func NewServer(db *database.DB, w *wsl.Manager, dataDir string) (*Server, error)
 	resMgr := resource.NewManager(w)
 
 	s := &Server{
-		engine:    e,
-		db:        db,
-		secret:    secret,
-		wsl:       w,
-		container: contMgr,
-		proxy:     proxyMgr,
-		tunnel:    tunnelMgr,
-		resource:  resMgr,
-		installer: installer.NewInstaller(w, dataDir),
-		jobs:      jobMgr,
-		dataDir:   dataDir,
+		engine:     e,
+		db:         db,
+		secret:     secret,
+		wsl:        w,
+		container:  contMgr,
+		proxy:      proxyMgr,
+		tunnel:     tunnelMgr,
+		resource:   resMgr,
+		installer:  installer.NewInstaller(w, dataDir),
+		jobs:       jobMgr,
+		dataDir:    dataDir,
+		loginFails: make(map[string][]time.Time),
 	}
 	s.deploy = deploy.NewManager(w, contMgr, db)
 	s.rollbackJob = s.deploy.RollbackJob
@@ -1330,7 +1333,7 @@ func (s *Server) updateWebhook(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, "update webhook failed: "+err.Error())
 		return
 	}
-	ok(c, gin.H{"updated": true, "webhook_secret": req.WebhookSecret})
+	ok(c, gin.H{"updated": true, "webhook_secret_set": req.WebhookSecret != ""})
 }
 
 func jsonEscape(s string) string {
@@ -1619,6 +1622,11 @@ func (s *Server) applyUpdate(c *gin.Context) {
 
 // --- Data Import/Export ---
 
+// maskedSecretExportValue replaces is_secret environment variable values in
+// exports so plaintext secrets never leave the app in a downloadable file.
+// Importers skip variables carrying this sentinel; secrets must be re-entered.
+const maskedSecretExportValue = "__HOMESERV_MASKED__"
+
 func (s *Server) exportData(c *gin.Context) {
 	data := gin.H{
 		"version":     "0.2.0",
@@ -1627,16 +1635,16 @@ func (s *Server) exportData(c *gin.Context) {
 
 	// Export services
 	var services []gin.H
-	rows, _ := s.db.Query("SELECT id, name, project_type, runtime_version, port, memory_limit_mb, disk_limit_gb, cpu_limit, project_source, git_url, git_branch FROM services")
+	rows, _ := s.db.Query("SELECT id, name, project_type, runtime_version, port, memory_limit_mb, disk_limit_gb, cpu_limit, project_source, project_path, git_url, git_branch FROM services")
 	for rows.Next() {
-		var id, name, pt, rv, ps, gu, gb string
+		var id, name, pt, rv, ps, pp, gu, gb string
 		var port, mem, disk int
 		var cpu float64
-		rows.Scan(&id, &name, &pt, &rv, &port, &mem, &disk, &cpu, &ps, &gu, &gb)
+		rows.Scan(&id, &name, &pt, &rv, &port, &mem, &disk, &cpu, &ps, &pp, &gu, &gb)
 		services = append(services, gin.H{
 			"id": id, "name": name, "project_type": pt, "runtime_version": rv,
 			"port": port, "memory_limit_mb": mem, "disk_limit_gb": disk,
-			"cpu_limit": cpu, "project_source": ps, "git_url": gu, "git_branch": gb,
+			"cpu_limit": cpu, "project_source": ps, "project_path": pp, "git_url": gu, "git_branch": gb,
 		})
 	}
 	rows.Close()
@@ -1663,13 +1671,16 @@ func (s *Server) exportData(c *gin.Context) {
 	}
 	data["databases"] = dbs
 
-	// Export environment_variables
+	// Export environment_variables (secret values masked)
 	var envVars []gin.H
 	rows, _ = s.db.Query("SELECT id, service_id, key, value, is_secret FROM environment_variables")
 	for rows.Next() {
 		var id, sid, k, v string
 		var isSec int
 		rows.Scan(&id, &sid, &k, &v, &isSec)
+		if isSec != 0 {
+			v = maskedSecretExportValue
+		}
 		envVars = append(envVars, gin.H{"id": id, "service_id": sid, "key": k, "value": v, "is_secret": isSec})
 	}
 	rows.Close()
@@ -1723,15 +1734,18 @@ func (s *Server) importData(c *gin.Context) {
 		disk, _ := svc["disk_limit_gb"].(float64)
 		cpu, _ := svc["cpu_limit"].(float64)
 		ps, _ := svc["project_source"].(string)
+		pp, _ := svc["project_path"].(string)
 		gu, _ := svc["git_url"].(string)
 		gb, _ := svc["git_branch"].(string)
-		_, err := s.db.Exec(
-			`INSERT OR IGNORE INTO services (id, name, project_type, runtime_version, status, port, memory_limit_mb, disk_limit_gb, cpu_limit, project_source, git_url, git_branch)
-			VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?)`,
-			id, name, pt, rv, int(port), int(mem), int(disk), cpu, ps, gu, gb,
+		result, err := s.db.Exec(
+			`INSERT OR IGNORE INTO services (id, name, project_type, runtime_version, status, port, memory_limit_mb, disk_limit_gb, cpu_limit, project_source, project_path, git_url, git_branch)
+			VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, name, pt, rv, int(port), int(mem), int(disk), cpu, ps, pp, gu, gb,
 		)
 		if err == nil {
-			stats["services"] = stats["services"].(int) + 1
+			if inserted, _ := result.RowsAffected(); inserted > 0 {
+				stats["services"] = stats["services"].(int) + 1
+			}
 		}
 	}
 
@@ -1745,13 +1759,15 @@ func (s *Server) importData(c *gin.Context) {
 		dv, _ := db["db_version"].(string)
 		port, _ := db["internal_port"].(float64)
 		disk, _ := db["disk_limit_gb"].(float64)
-		_, err := s.db.Exec(
+		result, err := s.db.Exec(
 			`INSERT OR IGNORE INTO databases (id, name, db_type, db_version, internal_host, internal_port, disk_limit_gb, volume_path, password_hash, status)
 			VALUES (?, ?, ?, ?, ?, ?, ?, '', '', 'stopped')`,
 			id, name, dt, dv, "imported_"+id, int(port), int(disk),
 		)
 		if err == nil {
-			stats["databases"] = stats["databases"].(int) + 1
+			if inserted, _ := result.RowsAffected(); inserted > 0 {
+				stats["databases"] = stats["databases"].(int) + 1
+			}
 		}
 	}
 
@@ -1763,11 +1779,18 @@ func (s *Server) importData(c *gin.Context) {
 		sid, _ := ev["service_id"].(string)
 		k, _ := ev["key"].(string)
 		v, _ := ev["value"].(string)
+		if v == maskedSecretExportValue {
+			// Masked secrets from an export carry no value; skip instead of
+			// persisting the sentinel as a real variable.
+			continue
+		}
 		isSec, _ := ev["is_secret"].(float64)
-		_, err := s.db.Exec("INSERT OR IGNORE INTO environment_variables (id, service_id, key, value, is_secret) VALUES (?, ?, ?, ?, ?)",
+		result, err := s.db.Exec("INSERT OR IGNORE INTO environment_variables (id, service_id, key, value, is_secret) VALUES (?, ?, ?, ?, ?)",
 			id, sid, k, v, int(isSec))
 		if err == nil {
-			stats["env_vars"] = stats["env_vars"].(int) + 1
+			if inserted, _ := result.RowsAffected(); inserted > 0 {
+				stats["env_vars"] = stats["env_vars"].(int) + 1
+			}
 		}
 	}
 
@@ -1780,10 +1803,12 @@ func (s *Server) importData(c *gin.Context) {
 		dom, _ := ep["domain"].(string)
 		dt, _ := ep["domain_type"].(string)
 		tt, _ := ep["tunnel_type"].(string)
-		_, err := s.db.Exec("INSERT OR IGNORE INTO endpoints (id, service_id, domain, domain_type, tunnel_type, ssl_status) VALUES (?, ?, ?, ?, ?, 'pending')",
+		result, err := s.db.Exec("INSERT OR IGNORE INTO endpoints (id, service_id, domain, domain_type, tunnel_type, ssl_status) VALUES (?, ?, ?, ?, ?, 'pending')",
 			id, sid, dom, dt, tt)
 		if err == nil {
-			stats["endpoints"] = stats["endpoints"].(int) + 1
+			if inserted, _ := result.RowsAffected(); inserted > 0 {
+				stats["endpoints"] = stats["endpoints"].(int) + 1
+			}
 		}
 	}
 
@@ -2173,7 +2198,8 @@ func (s *Server) getService(c *gin.Context) {
 		"project_path": projectPath, "git_url": gitURL, "git_branch": gitBranch,
 		"auto_restart": autoRestart == 1, "restart_count": restartCount,
 		"created_at": createdAt, "updated_at": updatedAt,
-		"webhook_secret": webhookSecret,
-		"webhook_url":    webhookURL,
+		// Never serialize the webhook secret; the UI only needs to know whether one is set.
+		"webhook_secret_set": webhookSecret != "",
+		"webhook_url":        webhookURL,
 	})
 }

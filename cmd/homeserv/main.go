@@ -206,6 +206,7 @@ type spaHandler struct {
 }
 
 func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	api.SetSecurityHeaders(w.Header())
 	path := r.URL.Path
 	if path != "/" && !hasExt(path) {
 		r.URL.Path = "/"
