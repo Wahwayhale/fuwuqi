@@ -3,6 +3,7 @@ import { api } from '../api/client';
 
 interface AuthContextType {
   initialized: boolean | null;
+  initializationError: string | null;
   token: string | null;
   username: string | null;
   login: (username: string, password: string) => Promise<void>;
@@ -14,15 +15,28 @@ const AuthContext = createContext<AuthContextType>(null!);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [initialized, setInitialized] = useState<boolean | null>(null);
+  const [initializationError, setInitializationError] = useState<string | null>(null);
   const [token, setToken] = useState<string | null>(localStorage.getItem('homeserv_token'));
   const [username, setUsername] = useState<string | null>(localStorage.getItem('homeserv_username'));
 
   useEffect(() => {
     api.auth.status().then((data) => {
       setInitialized(data.initialized);
-    }).catch(() => {
-      setInitialized(false);
+      setInitializationError(null);
+    }).catch((error: unknown) => {
+      setInitializationError(error instanceof Error ? error.message : '无法连接 HomeServ 服务');
     });
+  }, []);
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      localStorage.removeItem('homeserv_token');
+      localStorage.removeItem('homeserv_username');
+      setToken(null);
+      setUsername(null);
+    };
+    window.addEventListener('homeserv:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('homeserv:unauthorized', handleUnauthorized);
   }, []);
 
   const login = async (user: string, password: string) => {
@@ -50,12 +64,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ initialized, token, username, login, setup, logout }}>
+    <AuthContext.Provider value={{ initialized, initializationError, token, username, login, setup, logout }}>
       {children}
     </AuthContext.Provider>
   );
 }
 
+// oxlint-disable-next-line react/only-export-components
 export function useAuth() {
   return useContext(AuthContext);
 }

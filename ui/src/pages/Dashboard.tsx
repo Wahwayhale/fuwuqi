@@ -1,5 +1,6 @@
 import useSWR from 'swr';
-import { api, type Service, type HostResources, type RuntimeStatus } from '../api/client';
+import { Link } from 'react-router-dom';
+import { api, type Service, type HostResources, type RuntimeStatus, type AlertInfo, type EndpointInfo } from '../api/client';
 
 export function DashboardPage() {
   const { data: services } = useSWR<Service[]>('/api/v1/services', () => api.services.list(), {
@@ -9,15 +10,36 @@ export function DashboardPage() {
     refreshInterval: 3000,
   });
   const { data: runtime } = useSWR<RuntimeStatus>('/api/v1/system/runtime/status', () => api.system.runtimeStatus());
+  const { data: alerts } = useSWR<AlertInfo[]>('/api/v1/system/alerts', () => api.system.alerts(), { refreshInterval: 10000 });
+  const { data: endpoints } = useSWR<EndpointInfo[]>('/api/v1/endpoints', () => api.endpoints.list());
 
   return (
     <div className="p-6 space-y-6">
       <div className="flex items-center justify-between">
         <h2 className="text-2xl font-bold text-white">总览</h2>
-        <a href="/deploy" className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition-colors">
+        <Link to="/deploy" className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition-colors">
           + 部署新服务
-        </a>
+        </Link>
       </div>
+
+      {/* Alerts */}
+      {alerts && alerts.length > 0 && (
+        <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4">
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="text-sm font-medium text-red-400">⚠ 告警 ({alerts.length})</h3>
+            <Link to="/alerts" className="text-xs text-red-400 hover:underline">查看全部 →</Link>
+          </div>
+          <div className="space-y-1">
+            {alerts.slice(0, 3).map((a) => (
+              <div key={a.id} className="flex items-center gap-2 text-sm">
+                <span className={`w-1.5 h-1.5 rounded-full ${a.level === 'critical' ? 'bg-red-500' : 'bg-yellow-500'}`} />
+                <span className="text-slate-300 truncate">{a.message}</span>
+                <span className="text-xs text-slate-600 ml-auto">{new Date(a.created_at).toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-3 gap-4">
         <ResourceCard
@@ -47,13 +69,13 @@ export function DashboardPage() {
           <StatusBadge label="Containerd" ok={runtime?.containerd_ready} />
           <StatusBadge label="Traefik" ok={runtime?.traefik_ready} />
         </div>
-        {runtime && !runtime.wsl2_installed && (
-          <button
-            onClick={() => api.system.runtimeInstall()}
-            className="mt-3 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm transition-colors"
+        {runtime && (!runtime.wsl2_installed || !runtime.containerd_ready || !runtime.traefik_ready) && (
+          <Link
+            to="/environment"
+            className="mt-3 inline-block px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm transition-colors"
           >
-            安装运行时
-          </button>
+            🔍 检测并安装缺失组件
+          </Link>
         )}
       </div>
 
@@ -61,29 +83,35 @@ export function DashboardPage() {
         <h3 className="text-sm font-medium text-slate-400 mb-3">服务列表</h3>
         {services && services.length > 0 ? (
           <div className="space-y-2">
-            {services.map((svc) => (
-              <a
-                key={svc.id}
-                href={`/service/${svc.id}`}
-                className="flex items-center justify-between p-3 bg-slate-800 rounded-lg hover:bg-slate-750 transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <StatusDot status={svc.status} />
-                  <div>
-                    <p className="text-sm font-medium text-white">{svc.name}</p>
-                    <p className="text-xs text-slate-500">{svc.project_type} · 端口 {svc.port}</p>
+            {services.map((svc) => {
+              const ep = endpoints?.find(e => e.service_id === svc.id);
+              return (
+                <Link
+                  key={svc.id}
+                  to={`/service/${svc.id}`}
+                  className="flex items-center justify-between p-3 bg-slate-800 rounded-lg hover:bg-slate-750 transition-colors"
+                >
+                  <div className="flex items-center gap-3">
+                    <StatusDot status={svc.status} />
+                    <div>
+                      <p className="text-sm font-medium text-white">{svc.name}</p>
+                      <p className="text-xs text-slate-500">
+                        {svc.project_type} · 端口 {svc.port}
+                        {ep && ep.domain && <span className="text-blue-400"> · {ep.domain}</span>}
+                      </p>
+                    </div>
                   </div>
-                </div>
-                <span className="text-xs text-slate-500">{svc.status}</span>
-              </a>
-            ))}
+                  <span className="text-xs text-slate-500">{svc.status}</span>
+                </Link>
+              );
+            })}
           </div>
         ) : (
           <div className="text-center py-8">
             <p className="text-slate-500">还没有部署任何服务</p>
-            <a href="/deploy" className="text-blue-400 text-sm hover:underline mt-2 inline-block">
+            <Link to="/deploy" className="text-blue-400 text-sm hover:underline mt-2 inline-block">
               部署第一个服务 →
-            </a>
+            </Link>
           </div>
         )}
       </div>

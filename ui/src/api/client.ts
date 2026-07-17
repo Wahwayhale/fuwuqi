@@ -10,12 +10,36 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch (e: any) {
+    throw new Error('网络请求失败：' + (e.message || '请检查服务是否正常运行'));
+  }
 
-  const data = await res.json();
+  if (res.status === 401) {
+    window.dispatchEvent(new Event('homeserv:unauthorized'));
+  }
+
+  // Handle non-JSON responses gracefully
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    if (res.ok) {
+      return undefined as T;
+    }
+    throw new Error(`请求失败 (${res.status})`);
+  }
+
+  let data: any;
+  try {
+    data = await res.json();
+  } catch {
+    throw new Error('解析响应失败');
+  }
+
   if (data.code !== 0) {
     throw new Error(data.message || 'Request failed');
   }
@@ -45,6 +69,8 @@ export interface Service {
   restart_count?: number;
   container_id?: string;
   created_at: string;
+  webhook_secret?: string;
+  webhook_url?: string;
 }
 
 export interface EnvVar {
@@ -95,6 +121,136 @@ export interface TunnelStatus {
   domain: string;
 }
 
+export interface DatabaseInfo {
+  id: string;
+  name: string;
+  db_type: string;
+  db_version: string;
+  internal_host: string;
+  internal_port: number;
+  disk_limit_gb: number;
+  status: string;
+  backup_enabled?: boolean;
+  backup_retention?: number;
+  created_at?: string;
+}
+
+export interface BackupInfo {
+  id: string;
+  database_id: string;
+  file_path: string;
+  file_size_mb: number;
+  status: string;
+  created_at: string;
+}
+
+export interface AlertInfo {
+  id: string;
+  service_id: string;
+  level: string;
+  message: string;
+  resolved: boolean;
+  created_at: string;
+}
+
+export interface UpdateInfo {
+  has_update: boolean;
+  current_version: string;
+  latest_version: string;
+  download_url: string;
+  release_note: string;
+  published_at: string;
+}
+
+export interface UpdateStatus {
+  state: 'idle' | 'checking' | 'downloading' | 'verifying' | 'restarting' | 'failed';
+  message: string;
+  error?: string;
+  latest_version?: string;
+  downloaded_bytes?: number;
+  total_bytes?: number;
+  in_progress: boolean;
+  updated_at: string;
+}
+
+export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'interrupted';
+
+export interface JobInfo {
+  id: string;
+  type: string;
+  target_id: string;
+  state: JobState;
+  stage: string;
+  progress: number;
+  message: string;
+  error: string;
+  cancel_requested: boolean;
+  cancelable: boolean;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+  updated_at: string;
+}
+
+export interface JobListResult {
+  items: JobInfo[];
+  active_count: number;
+}
+
+export const JOBS_KEY = '/api/v1/jobs?limit=20';
+
+export interface DeploymentRevision {
+  id: string;
+  service_id: string;
+  job_id: string;
+  image_tag: string;
+  source_commit: string;
+  state: string;
+  health_message: string;
+  created_at: string;
+  activated_at?: string | null;
+}
+
+export const serviceRevisionsKey = (serviceId: string, limit = 20) =>
+  `/api/v1/services/${encodeURIComponent(serviceId)}/revisions?limit=${limit}`;
+
+export interface SystemInfo {
+  version: string;
+  uptime: number;
+  start_time: string;
+}
+
+export interface EndpointInfo {
+  id: string;
+  service_id: string;
+  domain: string;
+  domain_type: string;
+  tunnel_type: string;
+  ssl_status: string;
+}
+
+export interface ComponentStatus {
+  name: string;
+  label: string;
+  required: boolean;
+  installed: boolean;
+  version?: string;
+  can_auto_install: boolean;
+  detail?: string;
+}
+
+export interface ComponentsCheckResult {
+  components: ComponentStatus[];
+  all_ready: boolean;
+}
+
+export interface InstallProgressEntry {
+  time: string;
+  step: string;
+  message: string;
+  level: string;
+}
+
 export const api = {
   auth: {
     status: () => request<AuthStatus>('/api/v1/auth/status'),
@@ -112,8 +268,8 @@ export const api = {
   services: {
     list: () => request<Service[]>('/api/v1/services'),
     get: (id: string) => request<Service>(`/api/v1/services/${id}`),
-    create: (data: Partial<Service> & { project_source: string }) =>
-      request<{ id: string }>('/api/v1/services', {
+    create: (data: Partial<Service> & { project_source: string; project_path?: string; git_url?: string; git_branch?: string }) =>
+      request<{ id: string; job_id: string; status: string }>('/api/v1/services', {
         method: 'POST',
         body: JSON.stringify(data),
       }),
@@ -126,7 +282,7 @@ export const api = {
     restart: (id: string) =>
       request<void>(`/api/v1/services/${id}/restart`, { method: 'POST' }),
     update: (id: string, data: Partial<Service>) =>
-      request<{ updated: boolean; need_restart: boolean }>(`/api/v1/services/${id}`, {
+      request<{ updated: boolean; need_restart: boolean; resources_applied: boolean }>(`/api/v1/services/${id}`, {
         method: 'PUT',
         body: JSON.stringify(data),
       }),
@@ -138,17 +294,17 @@ export const api = {
       list: (serviceId: string) =>
         request<EnvVar[]>(`/api/v1/services/${serviceId}/env`),
       create: (serviceId: string, data: { key: string; value: string; is_secret: boolean }) =>
-        request<EnvVar>(`/api/v1/services/${serviceId}/env`, {
+        request<EnvVar & { needs_redeploy: boolean }>(`/api/v1/services/${serviceId}/env`, {
           method: 'POST',
           body: JSON.stringify(data),
         }),
       update: (serviceId: string, varId: string, data: { key?: string; value?: string; is_secret?: boolean }) =>
-        request<{ updated: boolean }>(`/api/v1/services/${serviceId}/env/${varId}`, {
+        request<{ updated: boolean; needs_redeploy: boolean }>(`/api/v1/services/${serviceId}/env/${varId}`, {
           method: 'PUT',
           body: JSON.stringify(data),
         }),
       delete: (serviceId: string, varId: string) =>
-        request<void>(`/api/v1/services/${serviceId}/env/${varId}`, { method: 'DELETE' }),
+        request<{ deleted: boolean; needs_redeploy: boolean }>(`/api/v1/services/${serviceId}/env/${varId}`, { method: 'DELETE' }),
     },
   },
   projects: {
@@ -156,11 +312,16 @@ export const api = {
       const token = localStorage.getItem('homeserv_token');
       const formData = new FormData();
       formData.append('file', file);
-      const res = await fetch('/api/v1/projects/upload', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: formData,
-      });
+      let res: Response;
+      try {
+        res = await fetch('/api/v1/projects/upload', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: formData,
+        });
+      } catch (e: any) {
+        throw new Error('上传失败：' + (e.message || '网络错误'));
+      }
       const data = await res.json();
       if (data.code !== 0) throw new Error(data.message);
       return data.data as ScanResult;
@@ -177,7 +338,7 @@ export const api = {
       }),
   },
   databases: {
-    list: () => request<any[]>('/api/v1/databases'),
+    list: () => request<DatabaseInfo[]>('/api/v1/databases'),
     create: (data: { name: string; db_type: string; db_version: string; password: string; disk_limit_gb: number }) =>
       request<any>('/api/v1/databases', {
         method: 'POST',
@@ -185,6 +346,22 @@ export const api = {
       }),
     delete: (id: string) =>
       request<void>(`/api/v1/databases/${id}`, { method: 'DELETE' }),
+    backup: (id: string) =>
+      request<{ status: string }>(`/api/v1/databases/${id}/backup`, { method: 'POST' }),
+    restore: (id: string, backupId: string) =>
+      request<{ status: string }>(`/api/v1/databases/${id}/restore`, {
+        method: 'POST',
+        body: JSON.stringify({ backup_id: backupId }),
+      }),
+    backups: (id: string) =>
+      request<BackupInfo[]>(`/api/v1/databases/${id}/backups`),
+    deleteBackup: (dbId: string, backupId: string) =>
+      request<void>(`/api/v1/databases/${dbId}/backups/${backupId}`, { method: 'DELETE' }),
+    updateBackupConfig: (id: string, data: { backup_enabled?: boolean; backup_cron?: string; backup_retention?: number }) =>
+      request<{ updated: boolean }>(`/api/v1/databases/${id}/backup-config`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }),
   },
   network: {
     status: () =>
@@ -192,18 +369,98 @@ export const api = {
     startTunnel: () =>
       request<TunnelStatus>('/api/v1/network/tunnel/start', { method: 'POST' }),
     stopTunnel: () =>
-      request<void>('/api/v1/network/tunnel/stop', { method: 'POST' }),
+      request<void>(`/api/v1/network/tunnel/stop`, { method: 'POST' }),
     openFirewall: () =>
       request<{ opened: boolean }>('/api/v1/network/firewall/open', { method: 'POST' }),
+    frpStatus: () =>
+      request<{ active: boolean; installed: boolean }>('/api/v1/network/frp/status'),
+    frpStart: (data: { server_addr: string; server_port: number; token: string; local_port: number; remote_port: number }) =>
+      request<{ status: string }>('/api/v1/network/frp/start', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    frpStop: () =>
+      request<{ stopped: boolean }>('/api/v1/network/frp/stop', { method: 'POST' }),
   },
 
   system: {
-    info: () => request<{ version: string; uptime: number }>('/api/v1/system/info'),
+    info: () => request<SystemInfo>('/api/v1/system/info'),
     resources: () => request<HostResources>('/api/v1/system/resources'),
-    alerts: () => request<any[]>('/api/v1/system/alerts'),
+    alerts: () => request<AlertInfo[]>('/api/v1/system/alerts'),
+    resolveAlert: (id: string) =>
+      request<{ resolved: boolean }>(`/api/v1/system/alerts/${id}/resolve`, { method: 'POST' }),
     runtimeStatus: () => request<RuntimeStatus>('/api/v1/system/runtime/status'),
     runtimeInstall: () =>
       request<{ status: string }>('/api/v1/system/runtime/install', { method: 'POST' }),
+    checkComponents: () =>
+      request<ComponentsCheckResult>('/api/v1/system/components/check'),
+    installComponents: () =>
+      request<{ status: string }>('/api/v1/system/runtime/install', { method: 'POST' }),
+    getAutostart: () =>
+      request<{ enabled: boolean }>('/api/v1/system/autostart'),
+    setAutostart: (enabled: boolean) =>
+      request<{ enabled: boolean }>('/api/v1/system/autostart', {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      }),
+    checkUpdate: () =>
+      request<UpdateInfo>('/api/v1/system/update/check'),
+    updateStatus: () =>
+      request<UpdateStatus>('/api/v1/system/update/status'),
+    applyUpdate: () =>
+      request<UpdateStatus>('/api/v1/system/update/apply', { method: 'POST' }),
+    exportData: () =>
+      request<any>('/api/v1/system/export'),
+    importData: (data: any) =>
+      request<{ services: number; databases: number; env_vars: number; endpoints: number }>('/api/v1/system/import', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
   },
 
+  jobs: {
+    list: (
+      limit = 20,
+      filters?: { type?: string; targetId?: string; active?: boolean }
+    ) => {
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (filters?.type) params.set('type', filters.type);
+      if (filters?.targetId) params.set('target_id', filters.targetId);
+      if (filters?.active !== undefined) params.set('active', String(filters.active));
+      return request<JobListResult>(`/api/v1/jobs?${params.toString()}`);
+    },
+    get: (id: string) =>
+      request<JobInfo>(`/api/v1/jobs/${id}`),
+    cancel: (id: string) =>
+      request<JobInfo>(`/api/v1/jobs/${id}/cancel`, { method: 'POST' }),
+  },
+
+  revisions: {
+    list: (serviceId: string, limit = 20) =>
+      request<DeploymentRevision[]>(serviceRevisionsKey(serviceId, limit)),
+    rollback: (serviceId: string, revisionId: string) =>
+      request<{ job_id: string; status?: string }>(
+        `/api/v1/services/${encodeURIComponent(serviceId)}/revisions/${encodeURIComponent(revisionId)}/rollback`,
+        { method: 'POST' },
+      ),
+  },
+
+  endpoints: {
+    list: () => request<EndpointInfo[]>('/api/v1/endpoints'),
+    create: (serviceId: string, domain: string) =>
+      request<{ id: string; domain: string; ssl_status: string }>(`/api/v1/services/${serviceId}/endpoints`, {
+        method: 'POST',
+        body: JSON.stringify({ domain }),
+      }),
+    delete: (id: string) =>
+      request<void>(`/api/v1/endpoints/${id}`, { method: 'DELETE' }),
+  },
+
+  webhook: {
+    update: (serviceId: string, secret: string) =>
+      request<{ updated: boolean }>(`/api/v1/services/${serviceId}/webhook`, {
+        method: 'PUT',
+        body: JSON.stringify({ webhook_secret: secret }),
+      }),
+  },
 };

@@ -1,8 +1,10 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../api/auth';
 
 export function SetupPage() {
   const { setup } = useAuth();
+  const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -16,14 +18,14 @@ export function SetupPage() {
       setError('两次密码不一致');
       return;
     }
-    if (password.length < 6) {
-      setError('密码至少6位');
+    if (password.length < 10) {
+      setError('密码至少10位');
       return;
     }
     setLoading(true);
     try {
       await setup(username, password);
-      window.location.href = '/';
+      navigate('/');
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -58,7 +60,7 @@ export function SetupPage() {
               onChange={(e) => setPassword(e.target.value)}
               className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white focus:outline-none focus:border-blue-500"
               required
-              minLength={6}
+              minLength={10}
             />
           </div>
           <div>
@@ -87,6 +89,7 @@ export function SetupPage() {
 
 export function LoginPage() {
   const { login } = useAuth();
+  const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -98,7 +101,7 @@ export function LoginPage() {
     setLoading(true);
     try {
       await login(username, password);
-      window.location.href = '/';
+      navigate('/');
     } catch (err: any) {
       setError(err.message);
     } finally {
