@@ -14,6 +14,7 @@
 
 ### 修复
 - **登录回归**：登录的管理员角色检查（本版本新增）导致角色为 `user` 的老账号即使密码正确也被 403 拒绝。新增迁移将非管理员账号提升为 admin（单管理员产品模型），登录错误信息（401/403/429）中文化
+- **命令行窗口狂闪**：`windowsgui` 构建下每次 `wsl.exe` 调用（资源轮询 3s、健康检查 30s、容器操作等）都会弹出可见控制台窗口。新增 `winproc.Hide`（HideWindow + CREATE_NO_WINDOW）统一应用于全部 14 处子进程调用点（wsl/installer/main/updater）
 - `importData` 此前因 `project_path NOT NULL` 约束违反导致服务行被 `INSERT OR IGNORE` 静默忽略，统计还计为成功；现导出/导入均含 `project_path`，统计改用 `RowsAffected`
 - `scanner.go` gradle 检测误查服务进程工作目录，改为依据扫描结果的 `BuildCmd` 判定
 - deploy 包 3 个测试：fake 运行时补齐镜像前置条件；legacy 回退镜像测试锁定"钉住（retag）旧镜像"的安全行为
