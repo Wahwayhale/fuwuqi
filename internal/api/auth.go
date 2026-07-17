@@ -151,7 +151,7 @@ func (s *Server) authLogin(c *gin.Context) {
 
 	if retryAfter, locked := s.loginLocked(req.Username); locked {
 		c.Header("Retry-After", fmt.Sprintf("%d", int(retryAfter.Seconds())+1))
-		fail(c, http.StatusTooManyRequests, "too many login attempts, try again later")
+		fail(c, http.StatusTooManyRequests, "登录失败次数过多，请 5 分钟后再试")
 		return
 	}
 
@@ -165,17 +165,17 @@ func (s *Server) authLogin(c *gin.Context) {
 		// Compare against a dummy hash so unknown usernames cost the same time
 		// as a wrong password and cannot be enumerated via timing.
 		_ = bcrypt.CompareHashAndPassword(dummyBcryptHash(), []byte(req.Password))
-		fail(c, http.StatusUnauthorized, "invalid credentials")
+		fail(c, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(req.Password)); err != nil {
 		s.recordLoginFailure(req.Username)
-		fail(c, http.StatusUnauthorized, "invalid credentials")
+		fail(c, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
 	if role != "admin" {
-		fail(c, http.StatusForbidden, "administrator account required")
+		fail(c, http.StatusForbidden, "该账号不是管理员，无法登录")
 		return
 	}
 	s.clearLoginFailures(req.Username)

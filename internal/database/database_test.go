@@ -179,6 +179,37 @@ func TestDeploymentRevisionsCascadeOnServiceDelete(t *testing.T) {
 	}
 }
 
+func TestMigratePromotesNonAdminUsersToAdmin(t *testing.T) {
+	t.Parallel()
+	db, err := Open(filepath.Join(t.TempDir(), "homeserv.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Accounts created outside the setup flow (older builds, manual inserts)
+	// can carry a non-admin role, which the login role check rejects.
+	if _, err := db.Exec(`INSERT INTO users (id, username, password_hash, role)
+		VALUES ('u-legacy', 'legacy', 'hash', 'user')`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Migrate(); err != nil {
+		t.Fatalf("re-migration failed: %v", err)
+	}
+
+	var role string
+	if err := db.QueryRow("SELECT role FROM users WHERE id = 'u-legacy'").Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	if role != "admin" {
+		t.Fatalf("legacy user role = %q, want admin after migration", role)
+	}
+}
+
 func insertTestService(t *testing.T, db *DB, id, name string) {
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO services

@@ -164,6 +164,10 @@ func (db *DB) Migrate() error {
 		)`,
 		`INSERT OR IGNORE INTO settings (key, value) VALUES ('autostart', '0')`,
 		`INSERT OR IGNORE INTO settings (key, value) VALUES ('version', '0.3.0')`,
+		// Single-admin product: the login flow requires the admin role, so any
+		// non-admin account (created by older builds or manual inserts) is
+		// permanently locked out otherwise. Promote them; idempotent.
+		`UPDATE users SET role = 'admin' WHERE role != 'admin'`,
 	}
 	// Ignore "duplicate column" errors for ALTER TABLE
 	for _, m := range migrations {
