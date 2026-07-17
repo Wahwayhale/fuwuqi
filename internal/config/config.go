@@ -6,12 +6,11 @@ import (
 )
 
 type Config struct {
-	DataDir    string
-	DBPath     string
-	LogDir     string
-	APIPort    int
-	DevMode    bool
-	WSL2Dist   string
+	DataDir  string
+	DBPath   string
+	LogDir   string
+	APIPort  int
+	DevMode  bool
 }
 
 func Load() *Config {
@@ -23,12 +22,11 @@ func Load() *Config {
 	dataDir := filepath.Join(appData, "HomeServ")
 
 	return &Config{
-		DataDir:  dataDir,
-		DBPath:   filepath.Join(dataDir, "data", "homeserv.db"),
-		LogDir:   filepath.Join(dataDir, "logs"),
-		APIPort:  0,
-		DevMode:  false,
-		WSL2Dist: "HomeServ",
+		DataDir: dataDir,
+		DBPath:  filepath.Join(dataDir, "data", "homeserv.db"),
+		LogDir:  filepath.Join(dataDir, "logs"),
+		APIPort: 0,
+		DevMode: false,
 	}
 }
 

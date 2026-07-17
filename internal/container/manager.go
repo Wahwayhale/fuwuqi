@@ -394,57 +394,12 @@ func buildTagImageArgs(source, target string) ([]string, error) {
 	return []string{"image", "tag", source, target}, nil
 }
 
-func (m *Manager) List() ([]string, error) {
-	out, err := m.wsl.RunArgs("nerdctl", "ps", "-a", "--format", "{{.ID}}")
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	var ids []string
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			ids = append(ids, line)
-		}
-	}
-	return ids, nil
-}
-
-func (m *Manager) Pull(image string) error {
-	_, err := m.wsl.RunArgsWithTimeout(5*time.Minute, "nerdctl", "pull", image)
-	return err
-}
-
-func (m *Manager) CreateNetwork(name string) error {
-	_, err := m.wsl.RunArgs("nerdctl", "network", "create", name)
-	if err != nil && !strings.Contains(err.Error(), "already exists") {
-		return err
-	}
-	return nil
-}
-
-func (m *Manager) CreateVolume(name string) error {
-	_, err := m.wsl.RunArgs("nerdctl", "volume", "create", name)
-	if err != nil && !strings.Contains(err.Error(), "already exists") {
-		return err
-	}
-	return nil
-}
-
 func (m *Manager) GetContainerIP(containerID string) (string, error) {
 	out, err := m.wsl.RunArgs("nerdctl", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", containerID)
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(out), nil
-}
-
-func (m *Manager) GetStats(containerID string) (string, error) {
-	out, err := m.wsl.RunArgs("nerdctl", "stats", "--no-stream", containerID)
-	if err != nil {
-		return "", err
-	}
-	return out, nil
 }
 
 // StreamLogs returns the last `tail` lines of container logs for SSE streaming.

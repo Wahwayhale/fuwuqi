@@ -112,28 +112,6 @@ func (m *Manager) StopTunnel() error {
 	return err
 }
 
-func (m *Manager) GetStatus() *TunnelStatus {
-	if hasIPv6, ip := m.CheckIPv6Public(); hasIPv6 {
-		return &TunnelStatus{
-			Type:   "ipv6",
-			Active: true,
-			Domain: ip,
-		}
-	}
-
-	if m.IsTunnelActive() {
-		return &TunnelStatus{
-			Type:   "cloudflare",
-			Active: true,
-		}
-	}
-
-	return &TunnelStatus{
-		Type:   "none",
-		Active: false,
-	}
-}
-
 func (m *Manager) CheckFirewall() bool {
 	out, err := m.wsl.Run("netsh.exe advfirewall firewall show rule name=\"HomeServ-HTTP\" 2>/dev/null")
 	if err != nil {

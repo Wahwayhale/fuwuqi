@@ -1,11 +1,10 @@
 import { type ReactNode } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../api/auth';
 import { TaskCenter } from './TaskCenter';
 
 export function Layout({ children }: { children: ReactNode }) {
   const { username, logout } = useAuth();
-  const navigate = useNavigate();
 
   return (
     <div className="flex h-screen bg-slate-950 text-slate-100">
@@ -27,7 +26,7 @@ export function Layout({ children }: { children: ReactNode }) {
           <div className="flex items-center justify-between">
             <span className="text-xs text-slate-500">{username}</span>
             <button
-              onClick={() => { logout(); navigate('/login'); }}
+              onClick={logout}
               className="text-xs text-slate-500 hover:text-slate-300"
             >
               退出

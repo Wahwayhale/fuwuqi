@@ -276,19 +276,10 @@ EXPOSE %d
 CMD ["./app"]`, result.RuntimeVersion, port)
 
 	case TypeJava:
-		dockerfile := fmt.Sprintf(`FROM maven:%s-eclipse-temurin AS builder
-WORKDIR /app
-COPY pom.xml .
-RUN mvn dependency:go-offline
-COPY . .
-RUN mvn package -DskipTests
-FROM eclipse-temurin:%s-jre
-WORKDIR /app
-COPY --from=builder /app/target/*.jar app.jar
-EXPOSE %d
-CMD ["java", "-jar", "app.jar"]`, result.RuntimeVersion, result.RuntimeVersion, port)
-		if fileExists(".", "build.gradle") {
-			dockerfile = fmt.Sprintf(`FROM gradle:%s-jdk AS builder
+		// scanJava distinguishes the build tool via BuildCmd; probing the
+		// filesystem here would check the server process's working directory.
+		if strings.HasPrefix(result.BuildCmd, "gradle") {
+			return fmt.Sprintf(`FROM gradle:%s-jdk AS builder
 WORKDIR /app
 COPY build.gradle .
 RUN gradle dependencies --no-daemon
@@ -300,7 +291,17 @@ COPY --from=builder /app/build/libs/*.jar app.jar
 EXPOSE %d
 CMD ["java", "-jar", "app.jar"]`, result.RuntimeVersion, result.RuntimeVersion, port)
 		}
-		return dockerfile
+		return fmt.Sprintf(`FROM maven:%s-eclipse-temurin AS builder
+WORKDIR /app
+COPY pom.xml .
+RUN mvn dependency:go-offline
+COPY . .
+RUN mvn package -DskipTests
+FROM eclipse-temurin:%s-jre
+WORKDIR /app
+COPY --from=builder /app/target/*.jar app.jar
+EXPOSE %d
+CMD ["java", "-jar", "app.jar"]`, result.RuntimeVersion, result.RuntimeVersion, port)
 
 	case TypeStatic:
 		return fmt.Sprintf(`FROM nginx:alpine

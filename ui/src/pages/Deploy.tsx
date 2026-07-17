@@ -27,7 +27,6 @@ export function DeployPage() {
   const [error, setError] = useState('');
   const [serviceId, setServiceId] = useState('');
   const [dragOver, setDragOver] = useState(false);
-  const [projectPath] = useState('');
   const [uploading, setUploading] = useState(false);
 
   // Git import
@@ -37,7 +36,6 @@ export function DeployPage() {
 
   // Deploy logs
   const [deployLogs, setDeployLogs] = useState<DeployLog[]>([]);
-  const [, setDeployDone] = useState(false);
   const logEndRef = useRef<HTMLDivElement>(null);
 
   const handleFile = useCallback(async (file: File) => {
@@ -90,7 +88,6 @@ export function DeployPage() {
     setStep('deploying');
     setError('');
     setDeployLogs([]);
-    setDeployDone(false);
     try {
       const result = await api.services.create({
         name: serviceName,
@@ -103,7 +100,7 @@ export function DeployPage() {
         cpu_limit: cpuLimit,
         git_url: source === 'git' ? gitUrl : undefined,
         git_branch: source === 'git' ? gitBranch : undefined,
-        project_path: projectPath || scanResult?.project_dir,
+        project_path: scanResult?.project_dir,
       });
       setServiceId(result.id);
       void mutate(JOBS_KEY);
@@ -128,14 +125,12 @@ export function DeployPage() {
     });
 
     evtSource.addEventListener('done', () => {
-      setDeployDone(true);
       evtSource.close();
       setStep('done');
     });
 
     evtSource.addEventListener('error', () => {
       if (evtSource.readyState === EventSource.CLOSED) {
-        setDeployDone(true);
         evtSource.close();
         // Check service status
         setTimeout(async () => {
@@ -173,7 +168,6 @@ export function DeployPage() {
     setGitUrl('');
     setGitBranch('main');
     setDeployLogs([]);
-    setDeployDone(false);
     setError('');
   };
 

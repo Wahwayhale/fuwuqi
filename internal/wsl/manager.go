@@ -49,17 +49,6 @@ func (m *Manager) Import(installDir, rootfsPath string) error {
 	return nil
 }
 
-func (m *Manager) Unregister() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "wsl.exe", "--unregister", distName)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("wsl unregister failed: %s: %w", string(out), err)
-	}
-	return nil
-}
-
 func (m *Manager) Run(command string) (string, error) {
 	return m.RunContext(context.Background(), command)
 }
@@ -138,16 +127,4 @@ func (m *Manager) WindowsPathContext(ctx context.Context, path string) (string, 
 		return "", err
 	}
 	return string(bytes.TrimSpace([]byte(out))), nil
-}
-
-func (m *Manager) Start() error {
-	_, err := m.Run("echo started")
-	return err
-}
-
-func (m *Manager) Stop() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "wsl.exe", "-t", distName)
-	return cmd.Run()
 }

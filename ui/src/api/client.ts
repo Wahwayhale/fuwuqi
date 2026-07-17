@@ -286,8 +286,6 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(data),
       }),
-    logs: (id: string) =>
-      request<{ logs: string }>(`/api/v1/services/${id}/logs`),
     stats: (id: string) =>
       request<{ cpu: number; memory: number }>(`/api/v1/services/${id}/stats`),
     env: {
@@ -330,11 +328,6 @@ export const api = {
       request<ScanResult>('/api/v1/projects/git', {
         method: 'POST',
         body: JSON.stringify({ url, branch }),
-      }),
-    scan: (path: string) =>
-      request<ScanResult>('/api/v1/projects/scan', {
-        method: 'POST',
-        body: JSON.stringify({ path }),
       }),
   },
   databases: {
@@ -390,8 +383,6 @@ export const api = {
     resolveAlert: (id: string) =>
       request<{ resolved: boolean }>(`/api/v1/system/alerts/${id}/resolve`, { method: 'POST' }),
     runtimeStatus: () => request<RuntimeStatus>('/api/v1/system/runtime/status'),
-    runtimeInstall: () =>
-      request<{ status: string }>('/api/v1/system/runtime/install', { method: 'POST' }),
     checkComponents: () =>
       request<ComponentsCheckResult>('/api/v1/system/components/check'),
     installComponents: () =>

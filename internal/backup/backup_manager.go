@@ -2,8 +2,6 @@ package backup
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -221,9 +219,4 @@ func (m *Manager) runAutoBackup() {
 			m.Backup(id)
 		}
 	}
-}
-
-// Helper to get backup dir on Windows
-func GetBackupDir() string {
-	return filepath.Join(os.TempDir(), "homeserv-backups")
 }

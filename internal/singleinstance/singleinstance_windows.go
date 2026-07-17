@@ -3,7 +3,6 @@
 package singleinstance
 
 import (
-	"fmt"
 	"syscall"
 	"unsafe"
 )
@@ -56,20 +55,4 @@ func bringWindowToFront(windowTitle string) {
 		procShowWindow.Call(hwnd, SW_RESTORE)
 	}
 	procSetForegroundWindow.Call(hwnd)
-}
-
-// Check checks if another instance is running without creating a mutex.
-func Check(name string) bool {
-	mutexName, _ := syscall.UTF16PtrFromString("Global\\" + name)
-	handle, _, _ := procCreateMutex.Call(0, 1, uintptr(unsafe.Pointer(mutexName)))
-	if handle == 0 {
-		return false
-	}
-	lastErr, _, _ := procGetLastError.Call()
-	return lastErr == ERROR_ALREADY_EXISTS
-}
-
-// FormatError formats a Windows error code.
-func FormatError(code uint32) string {
-	return fmt.Sprintf("Windows error code: %d", code)
 }

@@ -629,7 +629,3 @@ func launchUpdater(batchPath string) error {
 func GetCurrentVersion() string {
 	return currentVersion
 }
-
-func OSArch() string {
-	return fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH)
-}

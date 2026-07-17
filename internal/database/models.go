@@ -85,12 +85,3 @@ type Alert struct {
 	Resolved  bool
 	CreatedAt string
 }
-
-type RuntimeState struct {
-	ID               string
-	WSL2Installed    bool
-	ContainerdReady  bool
-	TraefikReady     bool
-	RuntimeVersion   string
-	LastCheck        *string
-}
