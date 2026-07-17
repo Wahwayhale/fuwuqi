@@ -110,7 +110,7 @@ func TestCheckUpdateWithStatusPreventsConcurrentTasks(t *testing.T) {
 		startOnce.Do(func() { close(started) })
 		<-release
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"tag_name":"v0.3.0","assets":[]}`)
+		_, _ = fmt.Fprintf(w, `{"tag_name":"v%s","assets":[]}`, currentVersion)
 	}))
 	defer server.Close()
 	defer unblock()
@@ -184,7 +184,7 @@ func TestCheckUpdateWithStatusRecordsFailureAndAllowsRetry(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"tag_name":"v0.3.0","assets":[]}`)
+		_, _ = fmt.Fprintf(w, `{"tag_name":"v%s","assets":[]}`, currentVersion)
 	}))
 	defer server.Close()
 
@@ -215,7 +215,7 @@ func TestCheckUpdateWithStatusRecordsFailureAndAllowsRetry(t *testing.T) {
 func TestCheckUpdateWithStatusCancellationReturnsToIdle(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, `{"tag_name":"v0.3.0","assets":[]}`)
+		_, _ = fmt.Fprintf(w, `{"tag_name":"v%s","assets":[]}`, currentVersion)
 	}))
 	defer server.Close()
 
@@ -244,7 +244,7 @@ func TestStartUpdateBlocksManualCheckWithoutSelfBlocking(t *testing.T) {
 		startOnce.Do(func() { close(started) })
 		<-release
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"tag_name":"v0.3.0","assets":[]}`)
+		_, _ = fmt.Fprintf(w, `{"tag_name":"v%s","assets":[]}`, currentVersion)
 	}))
 	defer server.Close()
 	defer unblock()
@@ -326,7 +326,7 @@ func TestFetchUpdateInfoRejectsUntrustedAssetURL(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"tag_name":"v0.4.0","assets":[`+
+		_, _ = fmt.Fprintf(w, `{"tag_name":"v99.0.0","assets":[`+
 			`{"name":%q,"browser_download_url":"https://attacker.example/app.exe"},`+
 			`{"name":%q,"browser_download_url":"https://attacker.example/app.exe.sha256"}]}`,
 			executableAsset, checksumAsset)
@@ -345,7 +345,7 @@ func TestCheckUpdateRequiresExactAssets(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, "{\"tag_name\":\"v0.4.0\",\"assets\":[{\"name\":\"homeserv-windows.exe\",\"browser_download_url\":%q}]}", serverURL(r)+"/exe")
+		fmt.Fprintf(w, "{\"tag_name\":\"v99.0.0\",\"assets\":[{\"name\":\"homeserv-windows.exe\",\"browser_download_url\":%q}]}", serverURL(r)+"/exe")
 	}))
 	defer server.Close()
 	manager := testManager(server)

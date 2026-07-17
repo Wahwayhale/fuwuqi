@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	currentVersion     = "0.3.0"
+	currentVersion     = "0.4.0"
 	repoAPI            = "https://api.github.com/repos/Wahwayhale/fuwuqi/releases/latest"
 	executableAsset    = "homeserv_windows_amd64.exe"
 	checksumAsset      = executableAsset + ".sha256"

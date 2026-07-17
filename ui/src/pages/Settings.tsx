@@ -182,7 +182,7 @@ export function SettingsPage() {
         <div className="space-y-2">
           <div className="flex justify-between">
             <span className="text-sm text-slate-400">版本</span>
-            <span className="text-sm text-white">{sysInfo?.version || '0.3.0'}</span>
+            <span className="text-sm text-white">{sysInfo?.version || '0.4.0'}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-sm text-slate-400">运行时长</span>
