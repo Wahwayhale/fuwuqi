@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/homeserv/homeserv/internal/container"
+	"github.com/homeserv/homeserv/internal/healthcheck"
+	"github.com/homeserv/homeserv/internal/securestore"
 )
 
 const (
@@ -42,18 +44,19 @@ type Revision struct {
 }
 
 type revisionConfig struct {
-	ProjectType    string        `json:"project_type"`
-	RuntimeVersion string        `json:"runtime_version"`
-	MemoryMB       int           `json:"memory_mb"`
-	DiskGB         int           `json:"disk_gb"`
-	CPULimit       float64       `json:"cpu_limit"`
-	Port           int           `json:"port"`
-	ProjectSource  string        `json:"project_source"`
-	ProjectPath    string        `json:"project_path"`
-	GitURL         string        `json:"git_url"`
-	GitBranch      string        `json:"git_branch"`
-	EnvVars        []revisionEnv `json:"env_vars"`
-	Network        string        `json:"network"`
+	ProjectType    string             `json:"project_type"`
+	RuntimeVersion string             `json:"runtime_version"`
+	MemoryMB       int                `json:"memory_mb"`
+	DiskGB         int                `json:"disk_gb"`
+	CPULimit       float64            `json:"cpu_limit"`
+	Port           int                `json:"port"`
+	ProjectSource  string             `json:"project_source"`
+	ProjectPath    string             `json:"project_path"`
+	GitURL         string             `json:"git_url"`
+	GitBranch      string             `json:"git_branch"`
+	EnvVars        []revisionEnv      `json:"env_vars"`
+	Network        string             `json:"network"`
+	HealthCheck    healthcheck.Config `json:"health_check"`
 }
 
 type revisionEnv struct {
@@ -78,6 +81,7 @@ func newRevisionConfig(spec Spec, envVars []revisionEnv) revisionConfig {
 		GitBranch:      spec.GitBranch,
 		EnvVars:        envCopy,
 		Network:        "homeserv_internal",
+		HealthCheck:    healthcheck.Normalize(spec.HealthCheck),
 	}
 }
 
@@ -103,13 +107,29 @@ func decodeRevisionConfig(raw string) (revisionConfig, error) {
 	if config.EnvVars == nil {
 		config.EnvVars = []revisionEnv{}
 	}
+	config.HealthCheck = healthcheck.Normalize(config.HealthCheck)
+	if err := healthcheck.Validate(config.HealthCheck); err != nil {
+		return config, fmt.Errorf("revision health check is invalid: %w", err)
+	}
 	return config, nil
 }
 
-func (c revisionConfig) createOpts(name, imageTag, serviceID, revisionID, jobID string, randomPort bool) container.CreateOpts {
+func (c revisionConfig) createOpts(
+	protector *securestore.Protector,
+	name, imageTag, serviceID, revisionID, jobID string,
+	randomPort bool,
+) (container.CreateOpts, error) {
 	envVars := make(map[string]string, len(c.EnvVars))
 	for _, item := range c.EnvVars {
-		envVars[item.Key] = item.Value
+		value := item.Value
+		if item.IsSecret {
+			var err error
+			value, err = protector.Decrypt("env", value)
+			if err != nil {
+				return container.CreateOpts{}, fmt.Errorf("decrypt environment variable %s: %w", item.Key, err)
+			}
+		}
+		envVars[item.Key] = value
 	}
 	return container.CreateOpts{
 		Name:              name,
@@ -127,7 +147,78 @@ func (c revisionConfig) createOpts(name, imageTag, serviceID, revisionID, jobID 
 			"homeserv.revision_id": revisionID,
 			"homeserv.job_id":      jobID,
 		},
+	}, nil
+}
+
+// ProtectStoredRevisionSecrets rewrites legacy plaintext revision snapshots.
+func (m *Manager) ProtectStoredRevisionSecrets() error {
+	if m.secrets == nil {
+		return nil
 	}
+	rows, err := m.db.Query("SELECT id, config_json FROM deployment_revisions")
+	if err != nil {
+		return fmt.Errorf("list revision secrets: %w", err)
+	}
+	type update struct {
+		id     string
+		config string
+	}
+	updates := make([]update, 0)
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan revision secrets: %w", err)
+		}
+		var config revisionConfig
+		if err := json.Unmarshal([]byte(raw), &config); err != nil {
+			rows.Close()
+			return fmt.Errorf("decode revision %s secrets: %w", id, err)
+		}
+		changed := false
+		for index := range config.EnvVars {
+			item := &config.EnvVars[index]
+			if !item.IsSecret || securestore.IsEncrypted(item.Value) {
+				continue
+			}
+			item.Value, err = m.secrets.Encrypt("env", item.Value)
+			if err != nil {
+				rows.Close()
+				return fmt.Errorf("encrypt revision %s secret: %w", id, err)
+			}
+			changed = true
+		}
+		if changed {
+			encoded, err := json.Marshal(config)
+			if err != nil {
+				rows.Close()
+				return fmt.Errorf("encode revision %s secrets: %w", id, err)
+			}
+			updates = append(updates, update{id: id, config: string(encoded)})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("list revision secrets: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close revision secrets: %w", err)
+	}
+
+	tx, err := m.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin revision secret migration: %w", err)
+	}
+	defer tx.Rollback()
+	for _, item := range updates {
+		if _, err := tx.Exec("UPDATE deployment_revisions SET config_json = ? WHERE id = ?", item.config, item.id); err != nil {
+			return fmt.Errorf("update revision %s secrets: %w", item.id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit revision secret migration: %w", err)
+	}
+	return nil
 }
 
 func (m *Manager) ListRevisions(serviceID string, limit int) ([]Revision, error) {
@@ -252,11 +343,17 @@ func (m *Manager) activateRevision(revision Revision, containerID string, restor
 	if restoredConfig != nil {
 		if _, err := tx.Exec(`UPDATE services SET project_type = ?, runtime_version = ?, port = ?,
 			memory_limit_mb = ?, disk_limit_gb = ?, cpu_limit = ?, project_source = ?,
-			project_path = ?, git_url = ?, git_branch = ?, updated_at = datetime('now') WHERE id = ?`,
+			project_path = ?, git_url = ?, git_branch = ?, health_check_type = ?,
+			health_check_path = ?, health_check_expected_status = ?, health_check_timeout_seconds = ?,
+			health_check_interval_seconds = ?, health_check_failure_threshold = ?,
+			updated_at = datetime('now') WHERE id = ?`,
 			restoredConfig.ProjectType, restoredConfig.RuntimeVersion, restoredConfig.Port,
 			restoredConfig.MemoryMB, restoredConfig.DiskGB, restoredConfig.CPULimit,
 			restoredConfig.ProjectSource, restoredConfig.ProjectPath, restoredConfig.GitURL,
-			restoredConfig.GitBranch, revision.ServiceID,
+			restoredConfig.GitBranch, restoredConfig.HealthCheck.Type,
+			restoredConfig.HealthCheck.Path, restoredConfig.HealthCheck.ExpectedStatus,
+			restoredConfig.HealthCheck.TimeoutSeconds, restoredConfig.HealthCheck.IntervalSeconds,
+			restoredConfig.HealthCheck.FailureThreshold, revision.ServiceID,
 		); err != nil {
 			return fmt.Errorf("restore service revision configuration: %w", err)
 		}

@@ -100,7 +100,7 @@ func TestImportSkipsMaskedSecretsAndCountsOnlyInserts(t *testing.T) {
 	defer db.Close()
 
 	payload := fmt.Sprintf(`{
-		"services": [{"id":"svc-import","name":"svc-import","project_type":"nodejs","runtime_version":"20","port":3000,"memory_limit_mb":512,"disk_limit_gb":5,"cpu_limit":1,"project_source":"upload"}],
+		"services": [{"id":"svc-import","name":"svc-import","project_type":"nodejs","runtime_version":"20","port":3000,"memory_limit_mb":512,"disk_limit_gb":5,"cpu_limit":1,"project_source":"upload","project_path":"C:\\\\imports\\\\svc-import"}],
 		"environment_variables": [
 			{"id":"env-1","service_id":"svc-import","key":"PLAIN","value":"visible","is_secret":0},
 			{"id":"env-2","service_id":"svc-import","key":"TOKEN","value":%q,"is_secret":1}

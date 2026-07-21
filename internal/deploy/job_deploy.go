@@ -9,13 +9,13 @@ import (
 	"time"
 
 	"github.com/homeserv/homeserv/internal/container"
+	"github.com/homeserv/homeserv/internal/healthcheck"
 	"github.com/homeserv/homeserv/internal/jobs"
 	"github.com/homeserv/homeserv/internal/project"
 )
 
 const (
 	candidateHealthTimeout = 60 * time.Second
-	candidateProbeTimeout  = 3 * time.Second
 	candidateProbeInterval = time.Second
 	switchCreateAttempts   = 3
 )
@@ -32,6 +32,7 @@ type Spec struct {
 	ProjectPath    string
 	GitURL         string
 	GitBranch      string
+	HealthCheck    healthcheck.Config
 }
 
 type serviceDeploymentState struct {
@@ -330,9 +331,11 @@ func (m *Manager) validateCandidate(
 	}
 
 	m.addJobProgress(jobManager, revision.ServiceID, jobID, "health", 70, "正在启动候选容器", "info")
-	candidateID, err := m.container.CreateContext(ctx,
-		config.createOpts(name, revision.ImageTag, revision.ServiceID, revision.ID, jobID, true),
-	)
+	opts, err := config.createOpts(m.secrets, name, revision.ImageTag, revision.ServiceID, revision.ID, jobID, true)
+	if err != nil {
+		return "", err
+	}
+	candidateID, err := m.container.CreateContext(ctx, opts)
 	if err != nil {
 		cleanup()
 		return "", fmt.Errorf("start candidate container: %w", err)
@@ -345,7 +348,8 @@ func (m *Manager) validateCandidate(
 		cleanup()
 		return "", err
 	}
-	if err := m.waitCandidateHealthy(ctx, candidateID, publishedPort); err != nil {
+	healthMessage, err := m.waitCandidateHealthy(ctx, candidateID, publishedPort, config.HealthCheck)
+	if err != nil {
 		cleanup()
 		return "", err
 	}
@@ -355,7 +359,6 @@ func (m *Manager) validateCandidate(
 	if removeErr != nil && !isMissingContainerError(removeErr) {
 		return "", fmt.Errorf("remove candidate container: %w", removeErr)
 	}
-	healthMessage := fmt.Sprintf("TCP health check passed on candidate port %d", publishedPort)
 	if persistState {
 		_ = m.updateRevision(revision.ID, RevisionCandidate, healthMessage)
 	} else {
@@ -365,36 +368,34 @@ func (m *Manager) validateCandidate(
 	return healthMessage, nil
 }
 
-func (m *Manager) waitCandidateHealthy(ctx context.Context, containerID string, publishedPort int) error {
+func (m *Manager) waitCandidateHealthy(ctx context.Context, containerID string, publishedPort int, config healthcheck.Config) (string, error) {
 	deadline := time.NewTimer(candidateHealthTimeout)
 	defer deadline.Stop()
 	var lastErr error
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return "", err
 		}
 		running, err := m.container.IsRunningContext(ctx, containerID)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if !running {
-			return fmt.Errorf("candidate container exited before becoming healthy")
+			return "", fmt.Errorf("candidate container exited before becoming healthy")
 		}
-		probeCtx, cancel := context.WithTimeout(ctx, candidateProbeTimeout)
-		command := fmt.Sprintf("exec 3<>/dev/tcp/127.0.0.1/%d", publishedPort)
-		_, lastErr = m.wsl.RunContextWithTimeout(probeCtx, candidateProbeTimeout, command)
-		cancel()
+		message, probeErr := healthcheck.Probe(ctx, m.wsl, "127.0.0.1", publishedPort, config)
+		lastErr = probeErr
 		if lastErr == nil {
-			return nil
+			return message, nil
 		}
 		timer := time.NewTimer(candidateProbeInterval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return "", ctx.Err()
 		case <-deadline.C:
 			timer.Stop()
-			return fmt.Errorf("candidate health check timed out: %w", lastErr)
+			return "", fmt.Errorf("candidate health check timed out: %w", lastErr)
 		case <-timer.C:
 		}
 	}
@@ -414,10 +415,11 @@ func (m *Manager) switchToRevision(
 	if err := m.container.RemoveContext(switchCtx, name); err != nil && !isMissingContainerError(err) {
 		return "", false, fmt.Errorf("remove previous service container: %w", err)
 	}
-	containerID, err := m.createFixedContainer(
-		switchCtx,
-		config.createOpts(name, revision.ImageTag, revision.ServiceID, revision.ID, revision.JobID, false),
-	)
+	opts, err := config.createOpts(m.secrets, name, revision.ImageTag, revision.ServiceID, revision.ID, revision.JobID, false)
+	if err != nil {
+		return "", false, err
+	}
+	containerID, err := m.createFixedContainer(switchCtx, opts)
 	if err != nil {
 		return "", true, err
 	}
@@ -484,10 +486,11 @@ func (m *Manager) restoreRevision(
 	if err := m.container.RemoveContext(ctx, name); err != nil && !isMissingContainerError(err) {
 		return "", "", err
 	}
-	containerID, err := m.createFixedContainer(
-		ctx,
-		config.createOpts(name, revision.ImageTag, revision.ServiceID, revision.ID, jobID, false),
-	)
+	opts, err := config.createOpts(m.secrets, name, revision.ImageTag, revision.ServiceID, revision.ID, jobID, false)
+	if err != nil {
+		return "", "", err
+	}
+	containerID, err := m.createFixedContainer(ctx, opts)
 	if err != nil {
 		return "", "", err
 	}

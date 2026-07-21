@@ -18,10 +18,10 @@ export function DatabasesPage() {
   }
 
   return (
-    <div className="p-6 max-w-3xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
+    <div className="mx-auto max-w-3xl p-4 sm:p-6">
+      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="text-2xl font-bold text-white">数据库</h2>
-        <div className="flex gap-2">
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
           <button
             onClick={() => setTab('list')}
             className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
@@ -84,23 +84,30 @@ function DatabaseList({ onSelect }: { onSelect: (db: DatabaseInfo) => void }) {
       {databases.map((db) => (
         <div
           key={db.id}
-          className="bg-slate-900 rounded-xl border border-slate-800 p-4 flex items-center justify-between hover:border-slate-700 transition-colors cursor-pointer"
+          className="flex cursor-pointer flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4 transition-colors hover:border-slate-700 sm:flex-row sm:items-center sm:justify-between"
           onClick={() => onSelect(db)}
         >
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <div className="text-2xl">{DB_TYPES.find(d => d.type === db.db_type)?.icon || '🗄️'}</div>
-            <div>
+            <div className="min-w-0">
               <p className="text-sm font-medium text-white">{db.name}</p>
-              <p className="text-xs text-slate-500">
-                {db.db_type} {db.db_version} · 端口 {db.internal_port} · {db.disk_limit_gb}GB
+              <p className="break-words text-xs text-slate-500">
+                {db.db_type} {db.db_version} · 端口 {db.internal_port} · {(db.disk_used_mb || 0).toFixed(1)}MB / {db.disk_limit_gb}GB
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex w-full flex-wrap items-center justify-end gap-3 sm:w-auto sm:shrink-0">
             <div className="flex items-center gap-1.5">
               <div className={`w-2 h-2 rounded-full ${statusColors[db.status] || 'bg-slate-500'}`} />
               <span className="text-xs text-slate-400">{db.status}</span>
             </div>
+            <span className={`text-xs ${
+              db.disk_quota_status === 'exceeded' ? 'text-red-400' :
+              db.disk_quota_status === 'warning' ? 'text-amber-400' :
+              db.disk_quota_status === 'ok' ? 'text-green-400' : 'text-slate-500'
+            }`}>
+              磁盘 {db.disk_quota_status || 'unknown'}
+            </span>
             <button
               onClick={(e) => { e.stopPropagation(); handleDelete(db.id, db.name); }}
               className="text-xs text-red-400 hover:text-red-300"
@@ -169,7 +176,7 @@ function CreateDatabase({ onCreated }: { onCreated: () => void }) {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         {DB_TYPES.map((db) => (
           <button
             key={db.type}
@@ -237,8 +244,11 @@ function CreateDatabase({ onCreated }: { onCreated: () => void }) {
 function DatabaseDetail({ db, onBack }: { db: DatabaseInfo; onBack: () => void }) {
   const [backupLoading, setBackupLoading] = useState(false);
   const [restoreLoading, setRestoreLoading] = useState<string | null>(null);
+  const [verifyLoading, setVerifyLoading] = useState<string | null>(null);
+  const [drillLoading, setDrillLoading] = useState<string | null>(null);
   const [backupEnabled, setBackupEnabled] = useState(db.backup_enabled ?? false);
   const [retention, setRetention] = useState(db.backup_retention ?? 7);
+  const [backupCron, setBackupCron] = useState(db.backup_cron || '0 3 * * *');
 
   const { data: backups, mutate } = useSWR<BackupInfo[]>(
     `/api/v1/databases/${db.id}/backups`,
@@ -281,11 +291,39 @@ function DatabaseDetail({ db, onBack }: { db: DatabaseInfo; onBack: () => void }
     }
   };
 
-  const handleBackupConfig = async (enabled: boolean, ret?: number) => {
+  const handleVerifyBackup = async (backupId: string) => {
+    setVerifyLoading(backupId);
+    try {
+      await api.databases.verifyBackup(db.id, backupId);
+      await mutate();
+    } catch (err: any) {
+      alert(err.message);
+      await mutate();
+    } finally {
+      setVerifyLoading(null);
+    }
+  };
+
+  const handleDrillBackup = async (backupId: string) => {
+    if (!confirm('恢复演练会启动一个临时数据库容器并导入备份，确定继续？')) return;
+    setDrillLoading(backupId);
+    try {
+      await api.databases.drillBackup(db.id, backupId);
+      await mutate();
+    } catch (err: any) {
+      alert(err.message);
+      await mutate();
+    } finally {
+      setDrillLoading(null);
+    }
+  };
+
+  const handleBackupConfig = async (enabled: boolean, ret?: number, cron?: string) => {
     try {
       await api.databases.updateBackupConfig(db.id, {
         backup_enabled: enabled,
         backup_retention: ret,
+        backup_cron: cron,
       });
       setBackupEnabled(enabled);
       if (ret) setRetention(ret);
@@ -295,8 +333,8 @@ function DatabaseDetail({ db, onBack }: { db: DatabaseInfo; onBack: () => void }
   };
 
   return (
-    <div className="p-6 max-w-3xl mx-auto space-y-6">
-      <div className="flex items-center gap-3">
+    <div className="mx-auto max-w-3xl space-y-6 p-4 sm:p-6">
+      <div className="flex flex-wrap items-center gap-3">
         <button onClick={onBack} className="text-slate-400 hover:text-white">← 返回</button>
         <h2 className="text-2xl font-bold text-white">{db.name}</h2>
         <span className="px-2 py-0.5 bg-slate-700 text-slate-300 rounded-full text-xs">
@@ -308,15 +346,20 @@ function DatabaseDetail({ db, onBack }: { db: DatabaseInfo; onBack: () => void }
       <div className="bg-slate-900 rounded-xl border border-slate-800 p-4">
         <h3 className="text-sm font-medium text-slate-400 mb-3">连接信息</h3>
         <div className="space-y-2">
-          <div className="flex justify-between">
+          <div className="flex flex-col gap-1 sm:flex-row sm:justify-between">
             <span className="text-sm text-slate-500">内部地址</span>
-            <code className="text-sm text-green-400">{db.internal_host}:{db.internal_port}</code>
+            <code className="break-all text-sm text-green-400">{db.internal_host}:{db.internal_port}</code>
           </div>
-          <div className="flex justify-between">
-            <span className="text-sm text-slate-500">磁盘限制</span>
-            <span className="text-sm text-white">{db.disk_limit_gb} GB</span>
+          <div className="flex flex-col gap-1 sm:flex-row sm:justify-between">
+            <span className="text-sm text-slate-500">磁盘用量 / 软配额</span>
+            <span className={`text-sm ${
+              db.disk_quota_status === 'exceeded' ? 'text-red-400' :
+              db.disk_quota_status === 'warning' ? 'text-amber-400' : 'text-white'
+            }`}>
+              {(db.disk_used_mb || 0).toFixed(1)} MB / {db.disk_limit_gb} GB ({db.disk_quota_status || 'unknown'})
+            </span>
           </div>
-          <div className="flex justify-between">
+          <div className="flex flex-col gap-1 sm:flex-row sm:justify-between">
             <span className="text-sm text-slate-500">状态</span>
             <span className="text-sm text-white">{db.status}</span>
           </div>
@@ -349,12 +392,23 @@ function DatabaseDetail({ db, onBack }: { db: DatabaseInfo; onBack: () => void }
                 className="w-16 px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-sm text-center"
               />
               <button
-                onClick={() => handleBackupConfig(backupEnabled, retention)}
+                onClick={() => handleBackupConfig(backupEnabled, retention, backupCron)}
                 className="text-xs text-blue-400 hover:text-blue-300"
               >
                 保存
               </button>
             </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-sm text-slate-300">Cron 计划</label>
+            <input
+              type="text"
+              value={backupCron}
+              onChange={(e) => setBackupCron(e.target.value)}
+              placeholder="0 3 * * *"
+              className="w-full rounded border border-slate-700 bg-slate-800 px-3 py-2 font-mono text-sm text-white"
+            />
+            <p className="mt-1 text-xs text-slate-500">使用本机时区的标准五段 Cron 表达式</p>
           </div>
           <button
             onClick={handleBackup}
@@ -372,7 +426,7 @@ function DatabaseDetail({ db, onBack }: { db: DatabaseInfo; onBack: () => void }
         {backups && backups.length > 0 ? (
           <div className="space-y-2">
             {backups.map((b) => (
-              <div key={b.id} className="flex items-center justify-between p-2 bg-slate-800 rounded-lg">
+              <div key={b.id} className="flex flex-col gap-3 rounded-lg bg-slate-800 p-2 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-3">
                   <span className={`text-xs px-2 py-0.5 rounded-full ${
                     b.status === 'success' ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'
@@ -382,17 +436,56 @@ function DatabaseDetail({ db, onBack }: { db: DatabaseInfo; onBack: () => void }
                   <div>
                     <p className="text-sm text-white">{new Date(b.created_at).toLocaleString()}</p>
                     <p className="text-xs text-slate-500">{b.file_size_mb.toFixed(1)} MB</p>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      <span
+                        title={b.verification_error || undefined}
+                        className={`rounded px-1.5 py-0.5 text-xs ${
+                          b.verification_status === 'verified' ? 'bg-green-500/15 text-green-400' :
+                          b.verification_status === 'failed' ? 'bg-red-500/15 text-red-400' :
+                          'bg-yellow-500/15 text-yellow-400'
+                        }`}
+                      >
+                        完整性: {b.verification_status}
+                      </span>
+                      <span
+                        title={b.drill_error || undefined}
+                        className={`rounded px-1.5 py-0.5 text-xs ${
+                          b.drill_status === 'passed' ? 'bg-green-500/15 text-green-400' :
+                          b.drill_status === 'failed' ? 'bg-red-500/15 text-red-400' :
+                          b.drill_status === 'running' ? 'bg-yellow-500/15 text-yellow-400' :
+                          'bg-slate-700 text-slate-400'
+                        }`}
+                      >
+                        演练: {b.drill_status}
+                      </span>
+                    </div>
                   </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap justify-end gap-2">
                   {b.status === 'success' && (
-                    <button
-                      onClick={() => handleRestore(b.id)}
-                      disabled={restoreLoading === b.id}
-                      className="text-xs text-blue-400 hover:text-blue-300 disabled:opacity-50"
-                    >
-                      {restoreLoading === b.id ? '恢复中...' : '恢复'}
-                    </button>
+                    <>
+                      <button
+                        onClick={() => handleVerifyBackup(b.id)}
+                        disabled={verifyLoading === b.id || drillLoading === b.id}
+                        className="text-xs text-emerald-400 hover:text-emerald-300 disabled:opacity-50"
+                      >
+                        {verifyLoading === b.id ? '验证中...' : '验证'}
+                      </button>
+                      <button
+                        onClick={() => handleDrillBackup(b.id)}
+                        disabled={drillLoading === b.id || verifyLoading === b.id}
+                        className="text-xs text-amber-400 hover:text-amber-300 disabled:opacity-50"
+                      >
+                        {drillLoading === b.id ? '演练中...' : '演练'}
+                      </button>
+                      <button
+                        onClick={() => handleRestore(b.id)}
+                        disabled={restoreLoading === b.id || drillLoading === b.id}
+                        className="text-xs text-blue-400 hover:text-blue-300 disabled:opacity-50"
+                      >
+                        {restoreLoading === b.id ? '恢复中...' : '恢复'}
+                      </button>
+                    </>
                   )}
                   <button
                     onClick={() => handleDeleteBackup(b.id)}

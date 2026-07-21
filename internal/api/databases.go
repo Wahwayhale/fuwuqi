@@ -13,7 +13,10 @@ import (
 )
 
 func (s *Server) listDatabases(c *gin.Context) {
-	rows, err := s.db.Query("SELECT id, name, db_type, db_version, internal_host, internal_port, disk_limit_gb, backup_enabled, backup_cron, backup_retention, status, created_at FROM databases ORDER BY created_at DESC")
+	rows, err := s.db.Query(`SELECT id, name, db_type, db_version, internal_host, internal_port,
+		disk_limit_gb, disk_used_mb, disk_quota_status, COALESCE(disk_checked_at, ''),
+		backup_enabled, backup_cron, backup_retention, status, created_at
+		FROM databases ORDER BY created_at DESC`)
 	if err != nil {
 		ok(c, []gin.H{})
 		return
@@ -22,9 +25,14 @@ func (s *Server) listDatabases(c *gin.Context) {
 
 	var dbs []gin.H
 	for rows.Next() {
-		var id, name, dbType, dbVersion, internalHost, backupCron, status, createdAt string
+		var id, name, dbType, dbVersion, internalHost, quotaStatus, checkedAt, backupCron, status, createdAt string
 		var internalPort, diskLimitGB, backupEnabled, backupRetention int
-		if err := rows.Scan(&id, &name, &dbType, &dbVersion, &internalHost, &internalPort, &diskLimitGB, &backupEnabled, &backupCron, &backupRetention, &status, &createdAt); err != nil {
+		var diskUsedMB float64
+		if err := rows.Scan(
+			&id, &name, &dbType, &dbVersion, &internalHost, &internalPort, &diskLimitGB,
+			&diskUsedMB, &quotaStatus, &checkedAt, &backupEnabled, &backupCron,
+			&backupRetention, &status, &createdAt,
+		); err != nil {
 			fail(c, http.StatusInternalServerError, "scan databases failed")
 			return
 		}
@@ -32,7 +40,9 @@ func (s *Server) listDatabases(c *gin.Context) {
 			"id": id, "name": name, "db_type": dbType, "db_version": dbVersion,
 			"internal_host": internalHost, "internal_port": internalPort,
 			"disk_limit_gb": diskLimitGB, "backup_enabled": backupEnabled == 1,
-			"backup_cron": backupCron, "backup_retention": backupRetention,
+			"disk_used_mb": diskUsedMB, "disk_quota_status": quotaStatus,
+			"disk_checked_at": checkedAt,
+			"backup_cron":     backupCron, "backup_retention": backupRetention,
 			"status": status, "created_at": createdAt,
 		})
 	}
@@ -242,7 +252,11 @@ func (s *Server) restoreDatabase(c *gin.Context) {
 
 func (s *Server) listBackups(c *gin.Context) {
 	id := c.Param("id")
-	backups, _ := s.backup.ListBackups(id)
+	backups, err := s.backup.ListBackups(id)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "list backups failed: "+err.Error())
+		return
+	}
 	ok(c, backups)
 }
 
@@ -260,12 +274,32 @@ func (s *Server) deleteBackup(c *gin.Context) {
 	ok(c, gin.H{"deleted": true})
 }
 
+func (s *Server) verifyBackup(c *gin.Context) {
+	databaseID := c.Param("id")
+	backupID := c.Param("backupId")
+	if err := s.backup.Verify(databaseID, backupID); err != nil {
+		fail(c, http.StatusUnprocessableEntity, "backup verification failed: "+err.Error())
+		return
+	}
+	ok(c, gin.H{"verification_status": "verified"})
+}
+
+func (s *Server) drillBackup(c *gin.Context) {
+	databaseID := c.Param("id")
+	backupID := c.Param("backupId")
+	if err := s.backup.Drill(databaseID, backupID); err != nil {
+		fail(c, http.StatusUnprocessableEntity, "backup recovery drill failed: "+err.Error())
+		return
+	}
+	ok(c, gin.H{"drill_status": "passed"})
+}
+
 func (s *Server) updateBackupConfig(c *gin.Context) {
 	id := c.Param("id")
 	var req struct {
-		BackupEnabled   *bool  `json:"backup_enabled"`
-		BackupCron      string `json:"backup_cron"`
-		BackupRetention *int   `json:"backup_retention"`
+		BackupEnabled   *bool   `json:"backup_enabled"`
+		BackupCron      *string `json:"backup_cron"`
+		BackupRetention *int    `json:"backup_retention"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
@@ -277,11 +311,19 @@ func (s *Server) updateBackupConfig(c *gin.Context) {
 		updates = append(updates, "backup_enabled = ?")
 		args = append(args, boolToInt(*req.BackupEnabled))
 	}
-	if req.BackupCron != "" {
+	if req.BackupCron != nil {
+		if err := backup.ValidateCron(*req.BackupCron); err != nil {
+			fail(c, http.StatusBadRequest, err.Error())
+			return
+		}
 		updates = append(updates, "backup_cron = ?")
-		args = append(args, req.BackupCron)
+		args = append(args, strings.TrimSpace(*req.BackupCron))
 	}
-	if req.BackupRetention != nil && *req.BackupRetention > 0 {
+	if req.BackupRetention != nil {
+		if *req.BackupRetention < 1 || *req.BackupRetention > 3650 {
+			fail(c, http.StatusBadRequest, "backup retention must be between 1 and 3650 days")
+			return
+		}
 		updates = append(updates, "backup_retention = ?")
 		args = append(args, *req.BackupRetention)
 	}
@@ -292,9 +334,17 @@ func (s *Server) updateBackupConfig(c *gin.Context) {
 	updates = append(updates, "updated_at = datetime('now')")
 	args = append(args, id)
 	query := "UPDATE databases SET " + strings.Join(updates, ", ") + " WHERE id = ?"
-	_, err := s.db.Exec(query, args...)
+	result, err := s.db.Exec(query, args...)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, "update failed: "+err.Error())
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		fail(c, http.StatusNotFound, "database not found")
+		return
+	}
+	if err := s.backup.ReloadAutoBackup(); err != nil {
+		fail(c, http.StatusInternalServerError, "reload backup schedule failed: "+err.Error())
 		return
 	}
 	ok(c, gin.H{"updated": true})

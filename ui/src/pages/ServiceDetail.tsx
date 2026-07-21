@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import useSWR from 'swr';
+import useSWR, { mutate as mutateGlobal } from 'swr';
 import { useParams, useNavigate } from 'react-router-dom';
-import { api, type Service } from '../api/client';
+import { api, JOBS_KEY, type Service } from '../api/client';
 import { InfoCard } from '../components/service-detail/InfoCard';
 import { EditServiceDialog } from '../components/service-detail/EditServiceDialog';
 import { RevisionsSection } from '../components/service-detail/RevisionsSection';
@@ -25,6 +25,7 @@ export function ServiceDetailPage() {
 
   // --- Edit Service (F1) ---
   const [showEdit, setShowEdit] = useState(false);
+  const [redeploying, setRedeploying] = useState(false);
 
   const handleSaveEdit = async (data: Partial<Service>) => {
     if (!id) return;
@@ -50,6 +51,21 @@ export function ServiceDetailPage() {
       mutate();
     } catch (err: any) {
       alert(err.message);
+    }
+  };
+
+  const handleRedeploy = async () => {
+    if (!id || !confirm('确定重新部署此服务？系统会先验证候选版本，切换时可能短暂中断。')) return;
+    setRedeploying(true);
+    try {
+      await api.services.redeploy(id);
+      await mutateGlobal(JOBS_KEY);
+      await mutate();
+      alert('重新部署任务已提交，可在任务中心查看进度。');
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setRedeploying(false);
     }
   };
 
@@ -91,6 +107,15 @@ export function ServiceDetailPage() {
               启动
             </button>
           )}
+          {service.status !== 'deploying' && (
+            <button
+              onClick={handleRedeploy}
+              disabled={redeploying}
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-sm transition-colors"
+            >
+              {redeploying ? '提交中...' : '重新部署'}
+            </button>
+          )}
           <button onClick={() => setShowEdit(true)} className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm transition-colors">
             编辑
           </button>
@@ -109,9 +134,26 @@ export function ServiceDetailPage() {
       </div>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
         <InfoCard label="CPU 限制" value={`${service.cpu_limit || 1} 核`} />
-        <InfoCard label="磁盘限制" value={`${service.disk_limit_gb || 5} GB`} />
+        <InfoCard
+          label="磁盘用量 / 软配额"
+          value={`${(service.disk_used_mb || 0).toFixed(1)} MB / ${service.disk_limit_gb || 5} GB (${service.disk_quota_status || 'unknown'})`}
+        />
         <InfoCard label="自动重启" value={service.auto_restart ? '开启' : '关闭'} />
         <InfoCard label="重启次数" value={String(service.restart_count || 0)} />
+      </div>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+        <InfoCard label="健康检查" value={(service.health_check_type || 'tcp').toUpperCase()} />
+        <InfoCard
+          label="检查目标"
+          value={service.health_check_type === 'http'
+            ? `${service.health_check_path || '/'} -> ${service.health_check_expected_status || 200}`
+            : `容器端口 ${service.port}`}
+        />
+        <InfoCard label="检查间隔" value={`${service.health_check_interval_seconds || 30} 秒`} />
+        <InfoCard
+          label="失败策略"
+          value={`${service.health_check_timeout_seconds || 3} 秒超时 / ${service.health_check_failure_threshold || 3} 次`}
+        />
       </div>
 
       {/* Resource Usage */}

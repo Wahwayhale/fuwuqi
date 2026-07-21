@@ -66,6 +66,76 @@ func TestUpdateServiceWithoutContainerPersistsResources(t *testing.T) {
 	}
 }
 
+func TestUpdateServicePersistsHealthCheckConfiguration(t *testing.T) {
+	t.Parallel()
+	server, db := newSecurityTestServer(t)
+	defer db.Close()
+	insertUpdateTestService(t, db, "")
+
+	res := performAuthorizedJSONRequest(t, server, http.MethodPut, "/api/v1/services/svc-update", `{
+		"health_check_type":"http",
+		"health_check_path":"/ready?deep=1",
+		"health_check_expected_status":204,
+		"health_check_timeout_seconds":5,
+		"health_check_interval_seconds":15,
+		"health_check_failure_threshold":2
+	}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", res.Code, res.Body.String())
+	}
+
+	var healthType, path string
+	var status, timeout, interval, threshold int
+	if err := db.QueryRow(`SELECT health_check_type, health_check_path,
+		health_check_expected_status, health_check_timeout_seconds,
+		health_check_interval_seconds, health_check_failure_threshold
+		FROM services WHERE id='svc-update'`).Scan(
+		&healthType, &path, &status, &timeout, &interval, &threshold,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if healthType != "http" || path != "/ready?deep=1" || status != 204 ||
+		timeout != 5 || interval != 15 || threshold != 2 {
+		t.Fatalf("stored health check = %s %s %d %d %d %d", healthType, path, status, timeout, interval, threshold)
+	}
+}
+
+func TestUpdateServiceRejectsInvalidHealthCheckConfiguration(t *testing.T) {
+	t.Parallel()
+	server, db := newSecurityTestServer(t)
+	defer db.Close()
+	insertUpdateTestService(t, db, "")
+
+	res := performAuthorizedJSONRequest(t, server, http.MethodPut, "/api/v1/services/svc-update", `{
+		"health_check_type":"http",
+		"health_check_path":"//example.com"
+	}`)
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", res.Code, res.Body.String())
+	}
+	var healthType, path string
+	if err := db.QueryRow("SELECT health_check_type, health_check_path FROM services WHERE id='svc-update'").Scan(&healthType, &path); err != nil {
+		t.Fatal(err)
+	}
+	if healthType != "tcp" || path != "/" {
+		t.Fatalf("health check changed after rejected update: %s %s", healthType, path)
+	}
+}
+
+func performAuthorizedJSONRequest(t *testing.T, server *Server, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	token, err := server.generateToken("admin", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, req)
+	return res
+}
+
 func insertUpdateTestService(t *testing.T, db *database.DB, containerID string) {
 	t.Helper()
 	_, err := db.Exec(

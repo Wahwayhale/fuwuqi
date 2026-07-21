@@ -146,16 +146,31 @@ func main() {
 
 		// Health checker
 		healthChecker := resource.NewHealthChecker(wslMgr, db)
-		healthChecker.Start(30 * time.Second)
-		log.Info("Health checker started (30s interval)")
+		healthChecker.Start(5 * time.Second)
+		log.Info("Health checker started (5s scheduler interval)")
+
+		srv.GetServiceLogManager().Start(2 * time.Second)
+		log.Info("Persistent service log collector started (2s interval)")
+
+		srv.GetCertificateManager().Start(15 * time.Minute)
+		log.Info("Traefik certificate status synchronizer started (15m interval)")
+
+		srv.GetDiskQuotaManager().Start(time.Minute)
+		log.Info("Disk soft quota monitor started (1m interval)")
 
 		// Recover services that were running before restart
-		srv.RecoverServices()
-		log.Info("Service recovery check completed")
+		if err := srv.RecoverServices(); err != nil {
+			log.Error("service route recovery failed: %v", err)
+		} else {
+			log.Info("Service recovery check completed")
+		}
 
 		// Start auto-backup scheduler
-		srv.GetBackupManager().StartAutoBackup(1 * time.Hour)
-		log.Info("Auto-backup scheduler started")
+		if err := srv.GetBackupManager().StartAutoBackup(); err != nil {
+			log.Error("start auto-backup scheduler failed: %v", err)
+		} else {
+			log.Info("Auto-backup scheduler started")
+		}
 	}()
 
 	// Set up tray icon on the main thread

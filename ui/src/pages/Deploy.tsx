@@ -24,6 +24,12 @@ export function DeployPage() {
   const [port, setPort] = useState(3000);
   const [projectType, setProjectType] = useState('');
   const [runtimeVersion, setRuntimeVersion] = useState('');
+  const [healthType, setHealthType] = useState<'tcp' | 'http'>('tcp');
+  const [healthPath, setHealthPath] = useState('/');
+  const [healthExpectedStatus, setHealthExpectedStatus] = useState(200);
+  const [healthTimeoutSeconds, setHealthTimeoutSeconds] = useState(3);
+  const [healthIntervalSeconds, setHealthIntervalSeconds] = useState(30);
+  const [healthFailureThreshold, setHealthFailureThreshold] = useState(3);
   const [error, setError] = useState('');
   const [serviceId, setServiceId] = useState('');
   const [dragOver, setDragOver] = useState(false);
@@ -101,6 +107,12 @@ export function DeployPage() {
         git_url: source === 'git' ? gitUrl : undefined,
         git_branch: source === 'git' ? gitBranch : undefined,
         project_path: scanResult?.project_dir,
+        health_check_type: healthType,
+        health_check_path: healthPath,
+        health_check_expected_status: healthExpectedStatus,
+        health_check_timeout_seconds: healthTimeoutSeconds,
+        health_check_interval_seconds: healthIntervalSeconds,
+        health_check_failure_threshold: healthFailureThreshold,
       });
       setServiceId(result.id);
       void mutate(JOBS_KEY);
@@ -169,6 +181,12 @@ export function DeployPage() {
     setGitBranch('main');
     setDeployLogs([]);
     setError('');
+    setHealthType('tcp');
+    setHealthPath('/');
+    setHealthExpectedStatus(200);
+    setHealthTimeoutSeconds(3);
+    setHealthIntervalSeconds(30);
+    setHealthFailureThreshold(3);
   };
 
   return (
@@ -318,7 +336,7 @@ export function DeployPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
               <div>
                 <label className="block text-sm text-slate-400 mb-1">内存 (MB)</label>
                 <input
@@ -357,6 +375,65 @@ export function DeployPage() {
                 />
               </div>
             </div>
+
+            <fieldset className="space-y-4 border-t border-slate-800 pt-4">
+              <legend className="px-1 text-sm font-medium text-slate-300">健康检查</legend>
+              <div className="grid grid-cols-2 rounded-lg border border-slate-700 bg-slate-800 p-1">
+                {(['tcp', 'http'] as const).map(type => (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => setHealthType(type)}
+                    className={`px-3 py-1.5 text-sm font-medium transition-colors ${
+                      healthType === type ? 'rounded-md bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {type.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+
+              {healthType === 'http' && (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_10rem]">
+                  <div>
+                    <label className="mb-1 block text-sm text-slate-400">请求路径</label>
+                    <input
+                      type="text"
+                      value={healthPath}
+                      onChange={e => setHealthPath(e.target.value)}
+                      placeholder="/health"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-sm text-slate-400">期望状态码</label>
+                    <input
+                      type="number"
+                      min={100}
+                      max={599}
+                      value={healthExpectedStatus}
+                      onChange={e => setHealthExpectedStatus(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-sm text-slate-400">超时（秒）</label>
+                  <input type="number" min={1} max={30} value={healthTimeoutSeconds} onChange={e => setHealthTimeoutSeconds(Number(e.target.value))} className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white focus:border-blue-500 focus:outline-none" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm text-slate-400">间隔（秒）</label>
+                  <input type="number" min={5} max={300} value={healthIntervalSeconds} onChange={e => setHealthIntervalSeconds(Number(e.target.value))} className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white focus:border-blue-500 focus:outline-none" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm text-slate-400">失败阈值</label>
+                  <input type="number" min={1} max={10} value={healthFailureThreshold} onChange={e => setHealthFailureThreshold(Number(e.target.value))} className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white focus:border-blue-500 focus:outline-none" />
+                </div>
+              </div>
+            </fieldset>
           </div>
 
           {error && <p className="text-red-400 text-sm">{error}</p>}

@@ -1,14 +1,51 @@
-import { type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../api/auth';
 import { TaskCenter } from './TaskCenter';
 
 export function Layout({ children }: { children: ReactNode }) {
   const { username, logout } = useAuth();
+  const { pathname } = useLocation();
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [pathname]);
 
   return (
     <div className="flex h-screen bg-slate-950 text-slate-100">
-      <aside className="w-56 bg-slate-900 border-r border-slate-800 flex flex-col">
+      <header className="fixed inset-x-0 top-0 z-30 flex h-14 items-center justify-between border-b border-slate-800 bg-slate-900 px-4 md:hidden">
+        <div>
+          <p className="text-base font-bold text-white">HomeServ</p>
+          <p className="text-xs text-slate-500">私有云服务器</p>
+        </div>
+        <button
+          type="button"
+          aria-label={mobileNavOpen ? '关闭导航' : '打开导航'}
+          aria-expanded={mobileNavOpen}
+          aria-controls="primary-navigation"
+          onClick={() => setMobileNavOpen(open => !open)}
+          className="flex h-9 w-9 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-xl text-slate-200"
+        >
+          {mobileNavOpen ? '×' : '☰'}
+        </button>
+      </header>
+
+      {mobileNavOpen && (
+        <button
+          type="button"
+          aria-label="关闭导航"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-30 bg-black/60 md:hidden"
+        />
+      )}
+
+      <aside
+        id="primary-navigation"
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-slate-800 bg-slate-900 transition-transform duration-200 md:static md:z-auto md:w-56 md:shrink-0 md:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
         <div className="p-4 border-b border-slate-800">
           <h1 className="text-lg font-bold text-white">HomeServ</h1>
           <p className="text-xs text-slate-500">私有云服务器</p>
@@ -34,7 +71,7 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         </div>
       </aside>
-      <main className="flex-1 overflow-auto">
+      <main className="min-w-0 flex-1 overflow-auto pt-14 md:pt-0">
         {children}
       </main>
     </div>

@@ -10,14 +10,13 @@ import (
 type ProjectType string
 
 const (
-	TypeNodeJS   ProjectType = "nodejs"
-	TypePython   ProjectType = "python"
-	TypeJava     ProjectType = "java"
-	TypeGo       ProjectType = "go"
-	TypeDocker   ProjectType = "docker"
-	TypeCompose  ProjectType = "compose"
-	TypeStatic   ProjectType = "static"
-	TypeUnknown  ProjectType = "unknown"
+	TypeNodeJS  ProjectType = "nodejs"
+	TypePython  ProjectType = "python"
+	TypeJava    ProjectType = "java"
+	TypeGo      ProjectType = "go"
+	TypeDocker  ProjectType = "docker"
+	TypeStatic  ProjectType = "static"
+	TypeUnknown ProjectType = "unknown"
 )
 
 type ScanResult struct {
@@ -77,16 +76,6 @@ func scanDocker(path string) *ScanResult {
 			Confidence:     0.95,
 			BuildCmd:       "nerdctl build -t {{name}} .",
 			StartCmd:       "nerdctl run -d --name {{name}} {{name}}",
-			Port:           8080,
-			RuntimeVersion: "latest",
-		}
-	}
-	if fileExists(path, "docker-compose.yml") || fileExists(path, "compose.yml") {
-		return &ScanResult{
-			Type:           TypeCompose,
-			Confidence:     0.95,
-			BuildCmd:       "",
-			StartCmd:       "nerdctl compose up -d",
 			Port:           8080,
 			RuntimeVersion: "latest",
 		}

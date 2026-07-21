@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/homeserv/homeserv/internal/deploy"
+	"github.com/homeserv/homeserv/internal/healthcheck"
 	"github.com/homeserv/homeserv/internal/jobs"
 )
 
@@ -44,6 +45,11 @@ func (s *Server) handleWebhook(c *gin.Context) {
 		fail(c, http.StatusUnauthorized, "invalid signature")
 		return
 	}
+	webhookSecret, err = s.secrets.Decrypt("webhook", webhookSecret)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "decrypt webhook secret failed")
+		return
+	}
 	mac := hmac.New(sha256.New, []byte(webhookSecret))
 	mac.Write(body)
 	expectedSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
@@ -72,10 +78,18 @@ func (s *Server) handleWebhook(c *gin.Context) {
 	var projectType, runtimeVersion string
 	var port, memMB, diskGB int
 	var cpuLimit float64
+	var health healthcheck.Config
 	if err := s.db.QueryRow(
-		"SELECT project_type, runtime_version, port, memory_limit_mb, disk_limit_gb, cpu_limit FROM services WHERE id = ?",
+		`SELECT project_type, runtime_version, port, memory_limit_mb, disk_limit_gb, cpu_limit,
+			health_check_type, health_check_path, health_check_expected_status,
+			health_check_timeout_seconds, health_check_interval_seconds, health_check_failure_threshold
+			FROM services WHERE id = ?`,
 		serviceID,
-	).Scan(&projectType, &runtimeVersion, &port, &memMB, &diskGB, &cpuLimit); err != nil {
+	).Scan(
+		&projectType, &runtimeVersion, &port, &memMB, &diskGB, &cpuLimit,
+		&health.Type, &health.Path, &health.ExpectedStatus, &health.TimeoutSeconds,
+		&health.IntervalSeconds, &health.FailureThreshold,
+	); err != nil {
 		fail(c, http.StatusInternalServerError, "load deployment configuration failed")
 		return
 	}
@@ -91,6 +105,7 @@ func (s *Server) handleWebhook(c *gin.Context) {
 		ProjectPath:    projectPath,
 		GitURL:         gitURL,
 		GitBranch:      branch,
+		HealthCheck:    healthcheck.Normalize(health),
 	}, "Webhook 触发重新部署")
 	if errors.Is(err, jobs.ErrActiveJob) {
 		fail(c, http.StatusConflict, "deployment already in progress")

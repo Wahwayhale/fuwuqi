@@ -282,7 +282,7 @@ http:
 | `build.gradle` | Java (Gradle) | `gradle build` → `java -jar build/libs/*.jar` |
 | `go.mod` | Go | `go build -o app` → `./app` |
 | `Dockerfile` | Docker | `nerdctl build` → 直接使用 |
-| `docker-compose.yml` | Compose | `nerdctl compose up` |
+| `docker-compose.yml` | 暂不支持 | 需要独立的多容器生命周期与版本回滚设计 |
 | `index.html`（无后端特征） | 静态网站 | Nginx 托管 |
 
 **Dockerfile 模板生成**：
@@ -522,6 +522,15 @@ CMD ["npm", "start"]
 | git_branch | TEXT | | Git 分支 |
 | auto_restart | BOOLEAN | NOT NULL, DEFAULT TRUE | 异常自动重启 |
 | restart_count | INTEGER | NOT NULL, DEFAULT 0 | 重启计数 |
+| health_check_type | TEXT | NOT NULL, DEFAULT 'tcp' | tcp/http |
+| health_check_path | TEXT | NOT NULL, DEFAULT '/' | HTTP 检查路径 |
+| health_check_expected_status | INTEGER | NOT NULL, DEFAULT 200 | HTTP 期望状态码 |
+| health_check_timeout_seconds | INTEGER | NOT NULL, DEFAULT 3 | 单次检查超时 |
+| health_check_interval_seconds | INTEGER | NOT NULL, DEFAULT 30 | 检查间隔 |
+| health_check_failure_threshold | INTEGER | NOT NULL, DEFAULT 3 | 连续失败阈值 |
+| disk_used_mb | REAL | NOT NULL, DEFAULT 0 | 容器可写层最近用量 |
+| disk_quota_status | TEXT | NOT NULL, DEFAULT 'unknown' | ok/warning/exceeded/unknown |
+| disk_checked_at | DATETIME | | 最近磁盘检查时间 |
 | created_at | DATETIME | NOT NULL | 创建时间 |
 | updated_at | DATETIME | NOT NULL | 更新时间 |
 
@@ -544,7 +553,7 @@ CMD ["npm", "start"]
 | domain | TEXT | UNIQUE, NOT NULL | 域名 |
 | domain_type | TEXT | NOT NULL | system / custom |
 | tunnel_type | TEXT | NOT NULL | ipv6 / cloudflare / frp |
-| ssl_status | TEXT | NOT NULL, DEFAULT 'pending' | pending/active/expired/failed |
+| ssl_status | TEXT | NOT NULL, DEFAULT 'pending' | pending/active/expiring/expired/failed |
 | ssl_expires_at | DATETIME | | 证书过期时间 |
 
 ### databases 表
@@ -564,6 +573,9 @@ CMD ["npm", "start"]
 | backup_enabled | BOOLEAN | NOT NULL, DEFAULT FALSE | 自动备份 |
 | backup_cron | TEXT | | 备份 cron 表达式 |
 | backup_retention | INTEGER | NOT NULL, DEFAULT 7 | 保留天数 |
+| disk_used_mb | REAL | NOT NULL, DEFAULT 0 | 数据卷最近用量 |
+| disk_quota_status | TEXT | NOT NULL, DEFAULT 'unknown' | ok/warning/exceeded/unknown |
+| disk_checked_at | DATETIME | | 最近磁盘检查时间 |
 | status | TEXT | NOT NULL, DEFAULT 'creating' | creating/running/stopped/error |
 | created_at | DATETIME | NOT NULL | 创建时间 |
 | updated_at | DATETIME | NOT NULL | 更新时间 |
@@ -576,7 +588,14 @@ CMD ["npm", "start"]
 | database_id | TEXT | FK → databases.id, NOT NULL | 所属数据库 |
 | file_path | TEXT | NOT NULL | 备份文件路径 |
 | file_size_mb | REAL | NOT NULL | 文件大小 |
-| status | TEXT | NOT NULL | pending/completed/failed |
+| status | TEXT | NOT NULL | success/failed |
+| checksum_sha256 | TEXT | NOT NULL | 文件 SHA-256 |
+| verification_status | TEXT | NOT NULL, DEFAULT 'pending' | pending/verified/failed |
+| verified_at | DATETIME | | 最近完整性验证时间 |
+| verification_error | TEXT | NOT NULL | 完整性验证错误 |
+| drill_status | TEXT | NOT NULL, DEFAULT 'not_run' | not_run/running/passed/failed |
+| drill_checked_at | DATETIME | | 最近恢复演练时间 |
+| drill_error | TEXT | NOT NULL | 恢复演练错误 |
 | created_at | DATETIME | NOT NULL | 创建时间 |
 
 ### alerts 表

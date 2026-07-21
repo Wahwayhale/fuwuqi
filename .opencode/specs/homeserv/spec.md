@@ -160,7 +160,9 @@ le --> traefik : 签发证书
 
    a. 验收条件：[项目包含 go.mod] → [系统识别为 Go 项目]
 
-   a. 验收条件：[项目包含 Dockerfile 或 docker-compose.yml] → [系统识别为 Docker 项目]
+   a. 验收条件：[项目包含 Dockerfile] → [系统识别为 Docker 项目]
+
+   > 当前单容器部署模型不支持 Docker Compose；Compose 支持需要独立的多容器生命周期设计。
 
    a. 验收条件：[项目包含 index.html 且无后端特征] → [系统识别为静态网站]
 
@@ -563,7 +565,7 @@ hs -> 用户 : 展示网络状态和推荐穿透方案
 
 1. **访问地址**：必须为合法的 HTTPS URL
 2. **域名类型**：必须为 system（系统分配）或 custom（用户自定义）之一
-3. **SSL 证书状态**：必须为 pending、active、expired、failed 之一
+3. **SSL 证书状态**：必须为 pending、active、expiring、expired、failed 之一
 4. **穿透方式**：必须为 ipv6、cloudflare、frp 之一
 
 ## **6.4 数据库实例（Database）**

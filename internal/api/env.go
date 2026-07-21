@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -57,9 +56,18 @@ func (s *Server) createEnvVar(c *gin.Context) {
 		return
 	}
 	id := generateID()
+	storedValue := req.Value
+	if req.IsSecret {
+		var err error
+		storedValue, err = s.secrets.Encrypt("env", req.Value)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, "encrypt env var failed")
+			return
+		}
+	}
 	_, err := s.db.Exec(
 		"INSERT INTO environment_variables (id, service_id, key, value, is_secret) VALUES (?, ?, ?, ?, ?)",
-		id, serviceID, req.Key, req.Value, boolToInt(req.IsSecret),
+		id, serviceID, req.Key, storedValue, boolToInt(req.IsSecret),
 	)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, "create env var failed: "+err.Error())
@@ -86,31 +94,70 @@ func (s *Server) updateEnvVar(c *gin.Context) {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	updates := []string{}
-	args := []any{}
+	hasUpdate := false
 	if req.Key != "" {
 		if err := validateEnvKey(req.Key); err != nil {
 			fail(c, http.StatusBadRequest, err.Error())
 			return
 		}
-		updates = append(updates, "key = ?")
-		args = append(args, req.Key)
+		hasUpdate = true
 	}
 	if req.Value != "" {
-		updates = append(updates, "value = ?")
-		args = append(args, req.Value)
+		hasUpdate = true
 	}
 	if req.IsSecret != nil {
-		updates = append(updates, "is_secret = ?")
-		args = append(args, boolToInt(*req.IsSecret))
+		hasUpdate = true
 	}
-	if len(updates) == 0 {
+	if !hasUpdate {
 		fail(c, http.StatusBadRequest, "no fields to update")
 		return
 	}
-	args = append(args, varID, c.Param("id"))
-	query := "UPDATE environment_variables SET " + strings.Join(updates, ", ") + " WHERE id = ? AND service_id = ?"
-	result, err := s.db.Exec(query, args...)
+
+	serviceID := c.Param("id")
+	var currentKey, currentValue string
+	var currentSecret int
+	if err := s.db.QueryRow(
+		"SELECT key, value, is_secret FROM environment_variables WHERE id = ? AND service_id = ?",
+		varID, serviceID,
+	).Scan(&currentKey, &currentValue, &currentSecret); err != nil {
+		fail(c, http.StatusNotFound, "environment variable not found")
+		return
+	}
+
+	plaintext := currentValue
+	if currentSecret != 0 {
+		var err error
+		plaintext, err = s.secrets.Decrypt("env", currentValue)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, "decrypt env var failed")
+			return
+		}
+	}
+	nextKey := currentKey
+	if req.Key != "" {
+		nextKey = req.Key
+	}
+	if req.Value != "" {
+		plaintext = req.Value
+	}
+	nextSecret := currentSecret != 0
+	if req.IsSecret != nil {
+		nextSecret = *req.IsSecret
+	}
+	storedValue := plaintext
+	if nextSecret {
+		var err error
+		storedValue, err = s.secrets.Encrypt("env", plaintext)
+		if err != nil {
+			fail(c, http.StatusInternalServerError, "encrypt env var failed")
+			return
+		}
+	}
+
+	result, err := s.db.Exec(
+		"UPDATE environment_variables SET key = ?, value = ?, is_secret = ? WHERE id = ? AND service_id = ?",
+		nextKey, storedValue, boolToInt(nextSecret), varID, serviceID,
+	)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, "update env var failed: "+err.Error())
 		return

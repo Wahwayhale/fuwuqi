@@ -64,9 +64,18 @@ export interface Service {
   port: number;
   memory_limit_mb: number;
   disk_limit_gb: number;
+  disk_used_mb?: number;
+  disk_quota_status?: 'ok' | 'warning' | 'exceeded' | 'unknown';
+  disk_checked_at?: string;
   cpu_limit?: number;
   auto_restart?: boolean;
   restart_count?: number;
+  health_check_type: 'tcp' | 'http';
+  health_check_path: string;
+  health_check_expected_status: number;
+  health_check_timeout_seconds: number;
+  health_check_interval_seconds: number;
+  health_check_failure_threshold: number;
   container_id?: string;
   created_at: string;
   webhook_secret_set?: boolean;
@@ -79,6 +88,19 @@ export interface EnvVar {
   key: string;
   value: string;
   is_secret: boolean;
+}
+
+export interface ServiceLogItem {
+  id: number;
+  container_id: string;
+  message: string;
+  logged_at: string;
+}
+
+export interface ServiceLogPage {
+  items: ServiceLogItem[];
+  has_more: boolean;
+  next_before_id: number;
 }
 
 export interface RuntimeStatus {
@@ -129,8 +151,12 @@ export interface DatabaseInfo {
   internal_host: string;
   internal_port: number;
   disk_limit_gb: number;
+  disk_used_mb?: number;
+  disk_quota_status?: 'ok' | 'warning' | 'exceeded' | 'unknown';
+  disk_checked_at?: string;
   status: string;
   backup_enabled?: boolean;
+  backup_cron?: string;
   backup_retention?: number;
   created_at?: string;
 }
@@ -141,6 +167,13 @@ export interface BackupInfo {
   file_path: string;
   file_size_mb: number;
   status: string;
+  checksum_sha256: string;
+  verification_status: 'pending' | 'verified' | 'failed';
+  verified_at?: string;
+  verification_error?: string;
+  drill_status: 'not_run' | 'running' | 'passed' | 'failed';
+  drill_checked_at?: string;
+  drill_error?: string;
   created_at: string;
 }
 
@@ -227,6 +260,7 @@ export interface EndpointInfo {
   domain_type: string;
   tunnel_type: string;
   ssl_status: string;
+  ssl_expires_at?: string;
 }
 
 export interface ComponentStatus {
@@ -281,6 +315,8 @@ export const api = {
       request<void>(`/api/v1/services/${id}/stop`, { method: 'POST' }),
     restart: (id: string) =>
       request<void>(`/api/v1/services/${id}/restart`, { method: 'POST' }),
+    redeploy: (id: string) =>
+      request<{ job_id: string; status: JobState }>(`/api/v1/services/${id}/redeploy`, { method: 'POST' }),
     update: (id: string, data: Partial<Service>) =>
       request<{ updated: boolean; need_restart: boolean; resources_applied: boolean }>(`/api/v1/services/${id}`, {
         method: 'PUT',
@@ -288,6 +324,14 @@ export const api = {
       }),
     stats: (id: string) =>
       request<{ cpu: number; memory: number }>(`/api/v1/services/${id}/stats`),
+    logHistory: (id: string, options?: { query?: string; limit?: number; beforeId?: number }) => {
+      const params = new URLSearchParams();
+      if (options?.query) params.set('q', options.query);
+      if (options?.limit) params.set('limit', String(options.limit));
+      if (options?.beforeId) params.set('before_id', String(options.beforeId));
+      const suffix = params.size > 0 ? `?${params.toString()}` : '';
+      return request<ServiceLogPage>(`/api/v1/services/${id}/logs/history${suffix}`);
+    },
     env: {
       list: (serviceId: string) =>
         request<EnvVar[]>(`/api/v1/services/${serviceId}/env`),
@@ -350,6 +394,10 @@ export const api = {
       request<BackupInfo[]>(`/api/v1/databases/${id}/backups`),
     deleteBackup: (dbId: string, backupId: string) =>
       request<void>(`/api/v1/databases/${dbId}/backups/${backupId}`, { method: 'DELETE' }),
+    verifyBackup: (dbId: string, backupId: string) =>
+      request<{ verification_status: string }>(`/api/v1/databases/${dbId}/backups/${backupId}/verify`, { method: 'POST' }),
+    drillBackup: (dbId: string, backupId: string) =>
+      request<{ drill_status: string }>(`/api/v1/databases/${dbId}/backups/${backupId}/drill`, { method: 'POST' }),
     updateBackupConfig: (id: string, data: { backup_enabled?: boolean; backup_cron?: string; backup_retention?: number }) =>
       request<{ updated: boolean }>(`/api/v1/databases/${id}/backup-config`, {
         method: 'PUT',
@@ -438,6 +486,7 @@ export const api = {
 
   endpoints: {
     list: () => request<EndpointInfo[]>('/api/v1/endpoints'),
+    sync: () => request<{ synced: boolean }>('/api/v1/endpoints/sync', { method: 'POST' }),
     create: (serviceId: string, domain: string) =>
       request<{ id: string; domain: string; ssl_status: string }>(`/api/v1/services/${serviceId}/endpoints`, {
         method: 'POST',

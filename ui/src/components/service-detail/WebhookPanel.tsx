@@ -61,7 +61,7 @@ export function WebhookPanel({ service, onSaved }: {
             </div>
           </div>
           <p className="text-xs text-slate-500">
-            在 GitHub/GitLab 的 Webhook 设置中填入上述 URL，Content-Type 选 application/json，
+			在 GitHub 的 Webhook 设置中填入上述 URL，Content-Type 选 application/json，
             Secret 填入你设置的密钥。推送代码后将自动触发重新部署。
           </p>
         </div>

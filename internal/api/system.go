@@ -208,23 +208,49 @@ const maskedSecretExportValue = "__HOMESERV_MASKED__"
 
 func (s *Server) exportData(c *gin.Context) {
 	data := gin.H{
-		"version":     "0.2.0",
+		"version":     updater.GetCurrentVersion(),
 		"exported_at": time.Now().Format("2006-01-02 15:04:05"),
 	}
 
 	// Export services
 	var services []gin.H
-	rows, _ := s.db.Query("SELECT id, name, project_type, runtime_version, port, memory_limit_mb, disk_limit_gb, cpu_limit, project_source, project_path, git_url, git_branch FROM services")
+	rows, err := s.db.Query(`SELECT id, name, project_type, runtime_version, port, memory_limit_mb,
+		disk_limit_gb, cpu_limit, project_source, project_path, git_url, git_branch,
+		health_check_type, health_check_path, health_check_expected_status,
+		health_check_timeout_seconds, health_check_interval_seconds, health_check_failure_threshold
+		FROM services`)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "export services failed")
+		return
+	}
 	for rows.Next() {
-		var id, name, pt, rv, ps, pp, gu, gb string
-		var port, mem, disk int
+		var id, name, pt, rv, ps, pp, gu, gb, healthType, healthPath string
+		var port, mem, disk, expectedStatus, timeoutSeconds, intervalSeconds, failureThreshold int
 		var cpu float64
-		rows.Scan(&id, &name, &pt, &rv, &port, &mem, &disk, &cpu, &ps, &pp, &gu, &gb)
+		if err := rows.Scan(
+			&id, &name, &pt, &rv, &port, &mem, &disk, &cpu, &ps, &pp, &gu, &gb,
+			&healthType, &healthPath, &expectedStatus, &timeoutSeconds, &intervalSeconds,
+			&failureThreshold,
+		); err != nil {
+			rows.Close()
+			fail(c, http.StatusInternalServerError, "export services failed")
+			return
+		}
 		services = append(services, gin.H{
 			"id": id, "name": name, "project_type": pt, "runtime_version": rv,
 			"port": port, "memory_limit_mb": mem, "disk_limit_gb": disk,
 			"cpu_limit": cpu, "project_source": ps, "project_path": pp, "git_url": gu, "git_branch": gb,
+			"health_check_type": healthType, "health_check_path": healthPath,
+			"health_check_expected_status":   expectedStatus,
+			"health_check_timeout_seconds":   timeoutSeconds,
+			"health_check_interval_seconds":  intervalSeconds,
+			"health_check_failure_threshold": failureThreshold,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		fail(c, http.StatusInternalServerError, "export services failed")
+		return
 	}
 	rows.Close()
 	if services == nil {
@@ -234,15 +260,30 @@ func (s *Server) exportData(c *gin.Context) {
 
 	// Export databases
 	var dbs []gin.H
-	rows, _ = s.db.Query("SELECT id, name, db_type, db_version, internal_port, disk_limit_gb FROM databases")
+	rows, err = s.db.Query("SELECT id, name, db_type, db_version, internal_port, disk_limit_gb, backup_enabled, backup_cron, backup_retention FROM databases")
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "export databases failed")
+		return
+	}
 	for rows.Next() {
-		var id, name, dt, dv string
-		var port, disk int
-		rows.Scan(&id, &name, &dt, &dv, &port, &disk)
+		var id, name, dt, dv, backupCron string
+		var port, disk, backupEnabled, backupRetention int
+		if err := rows.Scan(&id, &name, &dt, &dv, &port, &disk, &backupEnabled, &backupCron, &backupRetention); err != nil {
+			rows.Close()
+			fail(c, http.StatusInternalServerError, "export databases failed")
+			return
+		}
 		dbs = append(dbs, gin.H{
 			"id": id, "name": name, "db_type": dt, "db_version": dv,
 			"internal_port": port, "disk_limit_gb": disk,
+			"backup_enabled": backupEnabled != 0, "backup_cron": backupCron,
+			"backup_retention": backupRetention,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		fail(c, http.StatusInternalServerError, "export databases failed")
+		return
 	}
 	rows.Close()
 	if dbs == nil {
@@ -252,15 +293,28 @@ func (s *Server) exportData(c *gin.Context) {
 
 	// Export environment_variables (secret values masked)
 	var envVars []gin.H
-	rows, _ = s.db.Query("SELECT id, service_id, key, value, is_secret FROM environment_variables")
+	rows, err = s.db.Query("SELECT id, service_id, key, value, is_secret FROM environment_variables")
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "export environment variables failed")
+		return
+	}
 	for rows.Next() {
 		var id, sid, k, v string
 		var isSec int
-		rows.Scan(&id, &sid, &k, &v, &isSec)
+		if err := rows.Scan(&id, &sid, &k, &v, &isSec); err != nil {
+			rows.Close()
+			fail(c, http.StatusInternalServerError, "export environment variables failed")
+			return
+		}
 		if isSec != 0 {
 			v = maskedSecretExportValue
 		}
-		envVars = append(envVars, gin.H{"id": id, "service_id": sid, "key": k, "value": v, "is_secret": isSec})
+		envVars = append(envVars, gin.H{"id": id, "service_id": sid, "key": k, "value": v, "is_secret": isSec != 0})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		fail(c, http.StatusInternalServerError, "export environment variables failed")
+		return
 	}
 	rows.Close()
 	if envVars == nil {
@@ -270,11 +324,24 @@ func (s *Server) exportData(c *gin.Context) {
 
 	// Export endpoints
 	var endpoints []gin.H
-	rows, _ = s.db.Query("SELECT id, service_id, domain, domain_type, tunnel_type FROM endpoints")
+	rows, err = s.db.Query("SELECT id, service_id, domain, domain_type, tunnel_type FROM endpoints")
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "export endpoints failed")
+		return
+	}
 	for rows.Next() {
 		var id, sid, dom, dt, tt string
-		rows.Scan(&id, &sid, &dom, &dt, &tt)
+		if err := rows.Scan(&id, &sid, &dom, &dt, &tt); err != nil {
+			rows.Close()
+			fail(c, http.StatusInternalServerError, "export endpoints failed")
+			return
+		}
 		endpoints = append(endpoints, gin.H{"id": id, "service_id": sid, "domain": dom, "domain_type": dt, "tunnel_type": tt})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		fail(c, http.StatusInternalServerError, "export endpoints failed")
+		return
 	}
 	rows.Close()
 	if endpoints == nil {
@@ -286,116 +353,8 @@ func (s *Server) exportData(c *gin.Context) {
 	ok(c, data)
 }
 
-func (s *Server) importData(c *gin.Context) {
-	var data struct {
-		Services  []gin.H `json:"services"`
-		Databases []gin.H `json:"databases"`
-		EnvVars   []gin.H `json:"environment_variables"`
-		Endpoints []gin.H `json:"endpoints"`
-	}
-	if err := c.ShouldBindJSON(&data); err != nil {
-		fail(c, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	stats := gin.H{"services": 0, "databases": 0, "env_vars": 0, "endpoints": 0}
-
-	for _, svc := range data.Services {
-		id, _ := svc["id"].(string)
-		if id == "" {
-			id = generateID()
-		}
-		name, _ := svc["name"].(string)
-		pt, _ := svc["project_type"].(string)
-		rv, _ := svc["runtime_version"].(string)
-		port, _ := svc["port"].(float64)
-		mem, _ := svc["memory_limit_mb"].(float64)
-		disk, _ := svc["disk_limit_gb"].(float64)
-		cpu, _ := svc["cpu_limit"].(float64)
-		ps, _ := svc["project_source"].(string)
-		pp, _ := svc["project_path"].(string)
-		gu, _ := svc["git_url"].(string)
-		gb, _ := svc["git_branch"].(string)
-		result, err := s.db.Exec(
-			`INSERT OR IGNORE INTO services (id, name, project_type, runtime_version, status, port, memory_limit_mb, disk_limit_gb, cpu_limit, project_source, project_path, git_url, git_branch)
-			VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, name, pt, rv, int(port), int(mem), int(disk), cpu, ps, pp, gu, gb,
-		)
-		if err == nil {
-			if inserted, _ := result.RowsAffected(); inserted > 0 {
-				stats["services"] = stats["services"].(int) + 1
-			}
-		}
-	}
-
-	for _, db := range data.Databases {
-		id, _ := db["id"].(string)
-		if id == "" {
-			id = generateID()
-		}
-		name, _ := db["name"].(string)
-		dt, _ := db["db_type"].(string)
-		dv, _ := db["db_version"].(string)
-		port, _ := db["internal_port"].(float64)
-		disk, _ := db["disk_limit_gb"].(float64)
-		result, err := s.db.Exec(
-			`INSERT OR IGNORE INTO databases (id, name, db_type, db_version, internal_host, internal_port, disk_limit_gb, volume_path, password_hash, status)
-			VALUES (?, ?, ?, ?, ?, ?, ?, '', '', 'stopped')`,
-			id, name, dt, dv, "imported_"+id, int(port), int(disk),
-		)
-		if err == nil {
-			if inserted, _ := result.RowsAffected(); inserted > 0 {
-				stats["databases"] = stats["databases"].(int) + 1
-			}
-		}
-	}
-
-	for _, ev := range data.EnvVars {
-		id, _ := ev["id"].(string)
-		if id == "" {
-			id = generateID()
-		}
-		sid, _ := ev["service_id"].(string)
-		k, _ := ev["key"].(string)
-		v, _ := ev["value"].(string)
-		if v == maskedSecretExportValue {
-			// Masked secrets from an export carry no value; skip instead of
-			// persisting the sentinel as a real variable.
-			continue
-		}
-		isSec, _ := ev["is_secret"].(float64)
-		result, err := s.db.Exec("INSERT OR IGNORE INTO environment_variables (id, service_id, key, value, is_secret) VALUES (?, ?, ?, ?, ?)",
-			id, sid, k, v, int(isSec))
-		if err == nil {
-			if inserted, _ := result.RowsAffected(); inserted > 0 {
-				stats["env_vars"] = stats["env_vars"].(int) + 1
-			}
-		}
-	}
-
-	for _, ep := range data.Endpoints {
-		id, _ := ep["id"].(string)
-		if id == "" {
-			id = generateID()
-		}
-		sid, _ := ep["service_id"].(string)
-		dom, _ := ep["domain"].(string)
-		dt, _ := ep["domain_type"].(string)
-		tt, _ := ep["tunnel_type"].(string)
-		result, err := s.db.Exec("INSERT OR IGNORE INTO endpoints (id, service_id, domain, domain_type, tunnel_type, ssl_status) VALUES (?, ?, ?, ?, ?, 'pending')",
-			id, sid, dom, dt, tt)
-		if err == nil {
-			if inserted, _ := result.RowsAffected(); inserted > 0 {
-				stats["endpoints"] = stats["endpoints"].(int) + 1
-			}
-		}
-	}
-
-	ok(c, stats)
-}
-
 func (s *Server) listAlerts(c *gin.Context) {
-	rows, err := s.db.Query("SELECT id, service_id, level, message, resolved, created_at FROM alerts WHERE resolved = 0 ORDER BY created_at DESC LIMIT 50")
+	rows, err := s.db.Query("SELECT id, COALESCE(service_id, ''), level, message, resolved, created_at FROM alerts WHERE resolved = 0 ORDER BY created_at DESC LIMIT 50")
 	if err != nil {
 		ok(c, []gin.H{})
 		return

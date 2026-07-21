@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -50,7 +52,8 @@ func (s *Server) openFirewall(c *gin.Context) {
 }
 
 func (s *Server) listEndpoints(c *gin.Context) {
-	rows, err := s.db.Query("SELECT id, service_id, domain, domain_type, tunnel_type, ssl_status FROM endpoints ORDER BY created_at DESC")
+	rows, err := s.db.Query(`SELECT id, service_id, domain, domain_type, tunnel_type,
+		ssl_status, COALESCE(ssl_expires_at, '') FROM endpoints ORDER BY created_at DESC`)
 	if err != nil {
 		ok(c, []gin.H{})
 		return
@@ -59,11 +62,15 @@ func (s *Server) listEndpoints(c *gin.Context) {
 
 	var endpoints []gin.H
 	for rows.Next() {
-		var id, serviceID, domain, domainType, tunnelType, sslStatus string
-		rows.Scan(&id, &serviceID, &domain, &domainType, &tunnelType, &sslStatus)
+		var id, serviceID, domain, domainType, tunnelType, sslStatus, sslExpiresAt string
+		if err := rows.Scan(&id, &serviceID, &domain, &domainType, &tunnelType, &sslStatus, &sslExpiresAt); err != nil {
+			fail(c, http.StatusInternalServerError, "scan endpoints failed")
+			return
+		}
 		endpoints = append(endpoints, gin.H{
 			"id": id, "service_id": serviceID, "domain": domain,
 			"domain_type": domainType, "tunnel_type": tunnelType, "ssl_status": sslStatus,
+			"ssl_expires_at": sslExpiresAt,
 		})
 	}
 	if endpoints == nil {
@@ -72,8 +79,19 @@ func (s *Server) listEndpoints(c *gin.Context) {
 	ok(c, endpoints)
 }
 
+func (s *Server) syncEndpointCertificates(c *gin.Context) {
+	if err := s.certificates.Sync(c.Request.Context()); err != nil {
+		fail(c, http.StatusBadGateway, err.Error())
+		return
+	}
+	ok(c, gin.H{"synced": true})
+}
+
 func (s *Server) createEndpoint(c *gin.Context) {
 	serviceID := c.Param("id")
+	if s.rejectActiveDeploy(c, serviceID) {
+		return
+	}
 	var req struct {
 		Domain string `json:"domain" binding:"required"`
 	}
@@ -87,41 +105,49 @@ func (s *Server) createEndpoint(c *gin.Context) {
 		return
 	}
 
-	var containerID string
-	var port int
-	s.db.QueryRow("SELECT container_id, port FROM services WHERE id = ?", serviceID).Scan(&containerID, &port)
-	if containerID == "" {
+	var status, containerID string
+	if err := s.db.QueryRow("SELECT status, container_id FROM services WHERE id = ?", serviceID).Scan(&status, &containerID); err == sql.ErrNoRows {
+		fail(c, http.StatusNotFound, "service not found")
+		return
+	} else if err != nil {
+		fail(c, http.StatusInternalServerError, "load service failed")
+		return
+	}
+	if status != "running" || containerID == "" {
 		fail(c, http.StatusBadRequest, "服务还没有运行中的容器")
 		return
 	}
-
-	containerIP, err := s.container.GetContainerIP(containerID)
-	if err != nil {
-		fail(c, http.StatusInternalServerError, "get container IP failed: "+err.Error())
+	var existingID string
+	if err := s.db.QueryRow("SELECT id FROM endpoints WHERE domain = ?", req.Domain).Scan(&existingID); err == nil {
+		fail(c, http.StatusConflict, "domain already exists")
 		return
-	}
-
-	backendURL := fmt.Sprintf("http://%s:%d", containerIP, port)
-	if err := s.proxy.RegisterRoute(serviceID, req.Domain, backendURL); err != nil {
-		fail(c, http.StatusInternalServerError, "register route failed: "+err.Error())
-		return
-	}
-
-	if err := s.proxy.RegisterHTTPRoute(serviceID, req.Domain, backendURL); err != nil {
-		fail(c, http.StatusInternalServerError, "register HTTP route failed: "+err.Error())
+	} else if err != sql.ErrNoRows {
+		fail(c, http.StatusInternalServerError, "check domain failed")
 		return
 	}
 
 	id := generateID()
 	tunnelType := "cloudflare"
-	_, err = s.db.Exec(
+	_, err := s.db.Exec(
 		"INSERT INTO endpoints (id, service_id, domain, domain_type, tunnel_type, ssl_status) VALUES (?, ?, ?, 'custom', ?, 'pending')",
 		id, serviceID, req.Domain, tunnelType,
 	)
 	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed: endpoints.domain") {
+			fail(c, http.StatusConflict, "domain already exists")
+			return
+		}
 		fail(c, http.StatusInternalServerError, "save endpoint failed: "+err.Error())
 		return
 	}
+	if err := s.syncServiceEndpointRoutes(serviceID); err != nil {
+		_, _ = s.db.Exec("DELETE FROM endpoints WHERE id = ?", id)
+		_ = s.proxy.UnregisterRoute(id)
+		_ = s.syncServiceEndpointRoutes(serviceID)
+		fail(c, http.StatusInternalServerError, "register route failed: "+err.Error())
+		return
+	}
+	go func() { _ = s.certificates.Sync(context.Background()) }()
 
 	ok(c, gin.H{"id": id, "domain": req.Domain, "ssl_status": "pending"})
 }
@@ -129,9 +155,42 @@ func (s *Server) createEndpoint(c *gin.Context) {
 func (s *Server) deleteEndpoint(c *gin.Context) {
 	id := c.Param("id")
 	var serviceID string
-	s.db.QueryRow("SELECT service_id FROM endpoints WHERE id = ?", id).Scan(&serviceID)
-	s.proxy.UnregisterRoute(serviceID)
-	s.db.Exec("DELETE FROM endpoints WHERE id = ?", id)
+	if err := s.db.QueryRow("SELECT service_id FROM endpoints WHERE id = ?", id).Scan(&serviceID); err == sql.ErrNoRows {
+		ok(c, gin.H{"deleted": false})
+		return
+	} else if err != nil {
+		fail(c, http.StatusInternalServerError, "load endpoint failed")
+		return
+	}
+	if s.rejectActiveDeploy(c, serviceID) {
+		return
+	}
+	if err := s.syncServiceEndpointRoutesExcept(serviceID, id); err != nil {
+		fail(c, http.StatusInternalServerError, "update routes failed: "+err.Error())
+		return
+	}
+	tx, err := s.db.BeginTx(c.Request.Context(), nil)
+	if err != nil {
+		_ = s.syncServiceEndpointRoutes(serviceID)
+		fail(c, http.StatusInternalServerError, "begin endpoint deletion failed")
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM endpoints WHERE id = ?", id); err != nil {
+		_ = s.syncServiceEndpointRoutes(serviceID)
+		fail(c, http.StatusInternalServerError, "delete endpoint failed: "+err.Error())
+		return
+	}
+	if _, err := tx.Exec("UPDATE alerts SET resolved=1 WHERE fingerprint=? AND resolved=0", "endpoint:"+id+":ssl"); err != nil {
+		_ = s.syncServiceEndpointRoutes(serviceID)
+		fail(c, http.StatusInternalServerError, "resolve endpoint alerts failed: "+err.Error())
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		_ = s.syncServiceEndpointRoutes(serviceID)
+		fail(c, http.StatusInternalServerError, "commit endpoint deletion failed: "+err.Error())
+		return
+	}
 	ok(c, gin.H{"deleted": true})
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/homeserv/homeserv/internal/container"
 	"github.com/homeserv/homeserv/internal/database"
+	"github.com/homeserv/homeserv/internal/securestore"
 	"github.com/homeserv/homeserv/internal/wsl"
 )
 
@@ -48,14 +49,16 @@ type Manager struct {
 	container containerRuntime
 	db        *database.DB
 	progress  map[string][]ProgressEntry
+	secrets   *securestore.Protector
 	mu        sync.RWMutex
 }
 
-func NewManager(w *wsl.Manager, c *container.Manager, db *database.DB) *Manager {
+func NewManager(w *wsl.Manager, c *container.Manager, db *database.DB, secrets *securestore.Protector) *Manager {
 	return &Manager{
 		wsl:       w,
 		container: c,
 		db:        db,
+		secrets:   secrets,
 		progress:  make(map[string][]ProgressEntry),
 	}
 }
@@ -286,14 +289,19 @@ func (m *Manager) recoverInterruptedSwitch(service interruptedSwitch) {
 	m.addProgress(service.ServiceID, "recover", fmt.Sprintf(
 		"Recovering interrupted deployment for %s", service.ServiceName,
 	), "info")
-	containerID, err := m.createFixedContainer(ctx, config.createOpts(
+	opts, err := config.createOpts(m.secrets,
 		canonicalName,
 		service.Active.ImageTag,
 		service.ServiceID,
 		service.Active.ID,
 		service.Active.JobID,
 		false,
-	))
+	)
+	if err != nil {
+		m.markRecoveryFailed(service.ServiceID, fmt.Errorf("decrypt active revision environment: %w", err))
+		return
+	}
+	containerID, err := m.createFixedContainer(ctx, opts)
 	if err != nil {
 		m.markRecoveryFailed(service.ServiceID, fmt.Errorf("recreate active revision: %w", err))
 		return
@@ -428,7 +436,7 @@ func (m *Manager) markRecoveryFailed(serviceID string, err error) {
 }
 
 func (m *Manager) loadEnvironmentVariables(serviceID string) (map[string]string, error) {
-	rows, err := m.db.Query("SELECT key, value FROM environment_variables WHERE service_id = ?", serviceID)
+	rows, err := m.db.Query("SELECT key, value, is_secret FROM environment_variables WHERE service_id = ?", serviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -437,8 +445,15 @@ func (m *Manager) loadEnvironmentVariables(serviceID string) (map[string]string,
 	envVars := make(map[string]string)
 	for rows.Next() {
 		var key, value string
-		if err := rows.Scan(&key, &value); err != nil {
+		var isSecret int
+		if err := rows.Scan(&key, &value, &isSecret); err != nil {
 			return nil, err
+		}
+		if isSecret != 0 {
+			value, err = m.secrets.Decrypt("env", value)
+			if err != nil {
+				return nil, fmt.Errorf("decrypt environment variable %s: %w", key, err)
+			}
 		}
 		envVars[key] = value
 	}

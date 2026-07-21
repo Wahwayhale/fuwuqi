@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/homeserv/homeserv/internal/container"
+	"github.com/homeserv/homeserv/internal/healthcheck"
 )
 
 func TestRollbackJobActivatesTargetAndRestoresSnapshot(t *testing.T) {
@@ -32,6 +33,14 @@ func TestRollbackJobActivatesTargetAndRestoresSnapshot(t *testing.T) {
 	})
 	targetConfig.ProjectType = "python"
 	targetConfig.RuntimeVersion = "3.13"
+	targetConfig.HealthCheck = healthcheck.Config{
+		Type:             healthcheck.TypeHTTP,
+		Path:             "/ready",
+		ExpectedStatus:   204,
+		TimeoutSeconds:   5,
+		IntervalSeconds:  15,
+		FailureThreshold: 2,
+	}
 	current := Revision{
 		ID:         "rev-current",
 		ServiceID:  "svc-rollback",
@@ -66,7 +75,7 @@ func TestRollbackJobActivatesTargetAndRestoresSnapshot(t *testing.T) {
 	manager := &Manager{
 		db:        db,
 		container: runtime,
-		wsl:       &fakeWSLRuntime{},
+		wsl:       &fakeWSLRuntime{probeOutput: "204"},
 		progress:  make(map[string][]ProgressEntry),
 	}
 	if err := manager.RollbackJob(context.Background(), nil, "rollback-job", target.ServiceID, target.ID); err != nil {
@@ -75,17 +84,26 @@ func TestRollbackJobActivatesTargetAndRestoresSnapshot(t *testing.T) {
 
 	assertRevisionState(t, db, current.ID, RevisionSuperseded)
 	assertRevisionState(t, db, target.ID, RevisionActive)
-	var status, containerID, imageID, projectType, runtimeVersion string
-	var port int
+	var status, containerID, imageID, projectType, runtimeVersion, healthType, healthPath string
+	var port, expectedStatus, timeoutSeconds, intervalSeconds, failureThreshold int
 	if err := db.QueryRow(`SELECT status, container_id, image_id, project_type,
-		runtime_version, port FROM services WHERE id = ?`, target.ServiceID).Scan(
+		runtime_version, port, health_check_type, health_check_path,
+		health_check_expected_status, health_check_timeout_seconds,
+		health_check_interval_seconds, health_check_failure_threshold
+		FROM services WHERE id = ?`, target.ServiceID).Scan(
 		&status, &containerID, &imageID, &projectType, &runtimeVersion, &port,
+		&healthType, &healthPath, &expectedStatus, &timeoutSeconds, &intervalSeconds,
+		&failureThreshold,
 	); err != nil {
 		t.Fatal(err)
 	}
 	if status != "running" || containerID != "target-container" || imageID != target.ImageTag ||
 		projectType != "python" || runtimeVersion != "3.13" || port != 8080 {
 		t.Fatalf("rolled back service state is incorrect")
+	}
+	if healthType != "http" || healthPath != "/ready" || expectedStatus != 204 ||
+		timeoutSeconds != 5 || intervalSeconds != 15 || failureThreshold != 2 {
+		t.Fatalf("rolled back health check is incorrect")
 	}
 	environment, err := manager.loadRevisionEnvironment(target.ServiceID)
 	if err != nil {
@@ -446,7 +464,8 @@ func (f *fakeContainerRuntime) TagImageContext(ctx context.Context, source, targ
 }
 
 type fakeWSLRuntime struct {
-	probeFunc func() error
+	probeFunc   func() error
+	probeOutput string
 }
 
 func (f *fakeWSLRuntime) RunContextWithTimeout(ctx context.Context, _ time.Duration, _ string) (string, error) {
@@ -466,9 +485,18 @@ func (f *fakeWSLRuntime) RunArgsContext(ctx context.Context, _ string, _ ...stri
 	return "", nil
 }
 
-func (f *fakeWSLRuntime) RunArgsContextWithTimeout(ctx context.Context, _ time.Duration, _ string, _ ...string) (string, error) {
+func (f *fakeWSLRuntime) RunArgsContextWithTimeout(ctx context.Context, _ time.Duration, executable string, _ ...string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if f.probeFunc != nil {
+		return "", f.probeFunc()
+	}
+	if executable == "curl" {
+		if f.probeOutput != "" {
+			return f.probeOutput, nil
+		}
+		return "200", nil
 	}
 	return "", nil
 }

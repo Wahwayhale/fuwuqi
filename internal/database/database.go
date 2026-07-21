@@ -52,6 +52,15 @@ func (db *DB) Migrate() error {
 			git_branch TEXT DEFAULT 'main',
 			auto_restart INTEGER NOT NULL DEFAULT 1,
 			restart_count INTEGER NOT NULL DEFAULT 0,
+			health_check_type TEXT NOT NULL DEFAULT 'tcp',
+			health_check_path TEXT NOT NULL DEFAULT '/',
+			health_check_expected_status INTEGER NOT NULL DEFAULT 200,
+			health_check_timeout_seconds INTEGER NOT NULL DEFAULT 3,
+			health_check_interval_seconds INTEGER NOT NULL DEFAULT 30,
+			health_check_failure_threshold INTEGER NOT NULL DEFAULT 3,
+			disk_used_mb REAL NOT NULL DEFAULT 0,
+			disk_quota_status TEXT NOT NULL DEFAULT 'unknown',
+			disk_checked_at DATETIME,
 			created_at DATETIME NOT NULL DEFAULT (datetime('now')),
 			updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
 		)`,
@@ -69,8 +78,11 @@ func (db *DB) Migrate() error {
 			domain_type TEXT NOT NULL,
 			tunnel_type TEXT NOT NULL,
 			ssl_status TEXT NOT NULL DEFAULT 'pending',
-			ssl_expires_at DATETIME
+			ssl_expires_at DATETIME,
+			created_at DATETIME NOT NULL DEFAULT (datetime('now'))
 		)`,
+		`ALTER TABLE endpoints ADD COLUMN created_at DATETIME NOT NULL DEFAULT ''`,
+		`UPDATE endpoints SET created_at = datetime('now') WHERE created_at = ''`,
 		`CREATE TABLE IF NOT EXISTS databases (
 			id TEXT PRIMARY KEY,
 			name TEXT UNIQUE NOT NULL,
@@ -85,6 +97,9 @@ func (db *DB) Migrate() error {
 			backup_enabled INTEGER NOT NULL DEFAULT 0,
 			backup_cron TEXT DEFAULT '',
 			backup_retention INTEGER NOT NULL DEFAULT 7,
+			disk_used_mb REAL NOT NULL DEFAULT 0,
+			disk_quota_status TEXT NOT NULL DEFAULT 'unknown',
+			disk_checked_at DATETIME,
 			status TEXT NOT NULL DEFAULT 'creating',
 			created_at DATETIME NOT NULL DEFAULT (datetime('now')),
 			updated_at DATETIME NOT NULL DEFAULT (datetime('now'))
@@ -95,18 +110,48 @@ func (db *DB) Migrate() error {
 			file_path TEXT NOT NULL,
 			file_size_mb REAL NOT NULL,
 			status TEXT NOT NULL,
+			checksum_sha256 TEXT NOT NULL DEFAULT '',
+			verification_status TEXT NOT NULL DEFAULT 'pending',
+			verified_at DATETIME,
+			verification_error TEXT NOT NULL DEFAULT '',
+			drill_status TEXT NOT NULL DEFAULT 'not_run',
+			drill_checked_at DATETIME,
+			drill_error TEXT NOT NULL DEFAULT '',
 			created_at DATETIME NOT NULL DEFAULT (datetime('now'))
 		)`,
+		`ALTER TABLE backups ADD COLUMN checksum_sha256 TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE backups ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'pending'`,
+		`ALTER TABLE backups ADD COLUMN verified_at DATETIME`,
+		`ALTER TABLE backups ADD COLUMN verification_error TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE backups ADD COLUMN drill_status TEXT NOT NULL DEFAULT 'not_run'`,
+		`ALTER TABLE backups ADD COLUMN drill_checked_at DATETIME`,
+		`ALTER TABLE backups ADD COLUMN drill_error TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE IF NOT EXISTS alerts (
 			id TEXT PRIMARY KEY,
-			service_id TEXT DEFAULT '' REFERENCES services(id) ON DELETE SET NULL,
+			service_id TEXT DEFAULT NULL REFERENCES services(id) ON DELETE SET NULL,
 			level TEXT NOT NULL,
 			message TEXT NOT NULL,
+			fingerprint TEXT NOT NULL DEFAULT '',
 			resolved INTEGER NOT NULL DEFAULT 0,
 			created_at DATETIME NOT NULL DEFAULT (datetime('now'))
 		)`,
+		`ALTER TABLE alerts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_unresolved_fingerprint
+			ON alerts(fingerprint) WHERE resolved = 0 AND fingerprint != ''`,
 		// Phase 1: deploy logs + webhook secret
 		`ALTER TABLE services ADD COLUMN webhook_secret TEXT DEFAULT ''`,
+		`ALTER TABLE services ADD COLUMN health_check_type TEXT NOT NULL DEFAULT 'tcp'`,
+		`ALTER TABLE services ADD COLUMN health_check_path TEXT NOT NULL DEFAULT '/'`,
+		`ALTER TABLE services ADD COLUMN health_check_expected_status INTEGER NOT NULL DEFAULT 200`,
+		`ALTER TABLE services ADD COLUMN health_check_timeout_seconds INTEGER NOT NULL DEFAULT 3`,
+		`ALTER TABLE services ADD COLUMN health_check_interval_seconds INTEGER NOT NULL DEFAULT 30`,
+		`ALTER TABLE services ADD COLUMN health_check_failure_threshold INTEGER NOT NULL DEFAULT 3`,
+		`ALTER TABLE services ADD COLUMN disk_used_mb REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE services ADD COLUMN disk_quota_status TEXT NOT NULL DEFAULT 'unknown'`,
+		`ALTER TABLE services ADD COLUMN disk_checked_at DATETIME`,
+		`ALTER TABLE databases ADD COLUMN disk_used_mb REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE databases ADD COLUMN disk_quota_status TEXT NOT NULL DEFAULT 'unknown'`,
+		`ALTER TABLE databases ADD COLUMN disk_checked_at DATETIME`,
 		`CREATE TABLE IF NOT EXISTS deploy_logs (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			service_id TEXT NOT NULL,
@@ -119,6 +164,22 @@ func (db *DB) Migrate() error {
 		`ALTER TABLE deploy_logs ADD COLUMN level TEXT NOT NULL DEFAULT 'info'`,
 		`ALTER TABLE deploy_logs ADD COLUMN job_id TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_deploy_logs_job_id ON deploy_logs(job_id, id)`,
+		`CREATE TABLE IF NOT EXISTS service_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+			container_id TEXT NOT NULL,
+			source_key TEXT NOT NULL,
+			message TEXT NOT NULL,
+			logged_at TEXT NOT NULL,
+			logged_at_unix_nano INTEGER NOT NULL,
+			created_at DATETIME NOT NULL DEFAULT (datetime('now'))
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_service_logs_source
+			ON service_logs(container_id, source_key)`,
+		`CREATE INDEX IF NOT EXISTS idx_service_logs_service_id
+			ON service_logs(service_id, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_service_logs_retention
+			ON service_logs(logged_at_unix_nano)`,
 		`CREATE TABLE IF NOT EXISTS jobs (
 			id TEXT PRIMARY KEY,
 			type TEXT NOT NULL,
